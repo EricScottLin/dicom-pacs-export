@@ -3,21 +3,21 @@
 这些任务**互不依赖**，可以同时派给多个 agent。每个 GitHub issue 都是自包含的：
 目标、要回答的问题、交付物路径、完成标准、约束，都在里面。
 
-从 [#14 起](https://github.com/EricScottLin/pacs-export/issues?q=is%3Aissue+label%3Aresearch) 都是研究任务。
+从 [#14 起](https://github.com/EricScottLin/dicom-pacs-export/issues?q=is%3Aissue+label%3Aresearch) 都是研究任务。
 
 ## 任务总表
 
 | 编号 | Issue | 任务 | 交付文件 | 解锁 | 优先级 |
 |---|---|---|---|---|---|
-| R01 | [#14](https://github.com/EricScottLin/pacs-export/issues/14) | 国内影像厂商谱系与产品矩阵 | `docs/research/vendors.md` | 适配器优先级 | P1 |
-| R02 | [#15](https://github.com/EricScottLin/pacs-export/issues/15) | 网页查看器技术指纹库 | `docs/research/viewer-fingerprints.md` | #4 指纹归类 | P1 |
-| R03 | [#16](https://github.com/EricScottLin/pacs-export/issues/16) | eFilm / adicomview 厂商溯源 | `docs/research/efilm-origin.md` | eFilm 适配器范围 | P2 |
-| R04 | [#17](https://github.com/EricScottLin/pacs-export/issues/17) | 医院→厂商映射的公开数据源 | `docs/research/procurement-sources.md` | 登记表扩充 | P2 |
-| R05 | [#18](https://github.com/EricScottLin/pacs-export/issues/18) | 同类开源项目扩展扫描 | `docs/research/prior-art.md` | 避免重造轮子 / 许可证风险 | P1 |
-| **R06** | [#19](https://github.com/EricScottLin/pacs-export/issues/19) | **序列混淆如何解决** | `docs/research/series-scoping.md` | **#3 端到端（卡点）** | **P0** |
-| R07 | [#20](https://github.com/EricScottLin/pacs-export/issues/20) | DICOM 封装多工具兼容性验证 | `docs/research/dicom-compat.md` | #3 产出质量 | P1 |
-| R08 | [#21](https://github.com/EricScottLin/pacs-export/issues/21) | DICOMweb / DIMSE 生态现状 | `docs/research/dicomweb-dimse.md` | #6 / #7 选型 | P1 |
-| R09 | [#22](https://github.com/EricScottLin/pacs-export/issues/22) | 个人健康数据导出的合规边界 | `docs/research/compliance.md` | README / 贡献指南修订 | P2 |
+| R01 | [#14](https://github.com/EricScottLin/dicom-pacs-export/issues/14) | 国内影像厂商谱系与产品矩阵 | `docs/research/vendors.md` | 适配器优先级 | P1 |
+| R02 | [#15](https://github.com/EricScottLin/dicom-pacs-export/issues/15) | 网页查看器技术指纹库 | `docs/research/viewer-fingerprints.md` | #4 指纹归类 | P1 |
+| R03 | [#16](https://github.com/EricScottLin/dicom-pacs-export/issues/16) | eFilm / adicomview 厂商溯源 | `docs/research/efilm-origin.md` | eFilm 适配器范围 | P2 |
+| R04 | [#17](https://github.com/EricScottLin/dicom-pacs-export/issues/17) | 医院→厂商映射的公开数据源 | `docs/research/procurement-sources.md` | 登记表扩充 | P2 |
+| R05 | [#18](https://github.com/EricScottLin/dicom-pacs-export/issues/18) | 同类开源项目扩展扫描 | `docs/research/prior-art.md` | 避免重造轮子 / 许可证风险 | P1 |
+| **R06** | [#19](https://github.com/EricScottLin/dicom-pacs-export/issues/19) | **序列混淆如何解决** | `docs/research/series-scoping.md` | **#3 端到端（卡点）** | **P0** |
+| R07 | [#20](https://github.com/EricScottLin/dicom-pacs-export/issues/20) | DICOM 封装多工具兼容性验证 | `docs/research/dicom-compat.md` | #3 产出质量 | P1 |
+| R08 | [#21](https://github.com/EricScottLin/dicom-pacs-export/issues/21) | DICOMweb / DIMSE 生态现状 | `docs/research/dicomweb-dimse.md` | #6 / #7 选型 | P1 |
+| R09 | [#22](https://github.com/EricScottLin/dicom-pacs-export/issues/22) | 个人健康数据导出的合规边界 | `docs/research/compliance.md` | README / 贡献指南修订 | P2 |
 
 ## 最关键的一条
 
