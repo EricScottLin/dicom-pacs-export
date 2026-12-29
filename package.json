@@ -1,0 +1,30 @@
+{
+  "name": "pacs-export",
+  "version": "0.1.0",
+  "description": "通用医院影像导出框架：厂商适配器 + host 登记表，支持网页分享链接 / DICOMweb / DIMSE",
+  "main": "src/index.js",
+  "bin": {
+    "pacs-export": "bin/pacs-export.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "private": true,
+  "dependencies": {},
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "doctor": "node bin/pacs-export.js doctor",
+    "resolve": "node bin/pacs-export.js resolve",
+    "lint:privacy": "node scripts/privacy-lint.js",
+    "check": "npm run lint:privacy && npm test"
+  },
+  "keywords": [
+    "dicom",
+    "pacs",
+    "medical-imaging",
+    "export",
+    "cloud-pacs",
+    "dicomweb"
+  ]
+}

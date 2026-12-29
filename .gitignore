@@ -1,0 +1,17 @@
+node_modules/
+*.log
+/tmp/
+# 测试产物
+test/fixtures/*.dcm
+# 本地导出数据（含个人健康信息，绝不入库）
+out/
+exports/
+# 本地录制/指纹产物
+*.progress.json
+registry-suggestion.json
+fingerprint.json
+deployments/*.json
+!deployments/example-hospital.json
+# 私有：真实医院映射与部署配置，绝不入库
+deployments/*.json
+!deployments/example-hospital.json

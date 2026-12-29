@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "_comment": "厂商目录。id 必须对应 src/vendors/<id>，由 CI 校验。",
+  "vendors": [
+    {
+      "id": "efilm-2.0",
+      "name": "eFilm 网页查看器 2.0",
+      "product": "云影像分享查看器（/adicomview/）",
+      "adapter": "src/vendors/efilm-2.0",
+      "capabilitiesSummary": "share-link / ui / ui-driven / wrapped-key / jpeg / separate-response / lazy",
+      "status": "experimental",
+      "outputQuality": "rendered-jpeg",
+      "notes": "已实测：806 张影像，元数据经 getInfo 解密可得完整 DICOM 字段"
+    },
+    {
+      "id": "sm4-vue",
+      "name": "SM4 + Vue 云 PACS",
+      "product": "分享链接 + 原始 DICOM 取图",
+      "adapter": "src/vendors/sm4-vue",
+      "capabilitiesSummary": "share-link / api / api / page-fn / dicom / dicom-tag / offset",
+      "status": "experimental",
+      "outputQuality": "original-dicom",
+      "notes": "移植自 dicom-cloud-exporter，接口 /PatientThumbnails/*"
+    },
+    {
+      "id": "dicomweb-generic",
+      "name": "标准 DICOMweb",
+      "product": "QIDO-RS + WADO-RS",
+      "adapter": "src/vendors/dicomweb-generic",
+      "capabilitiesSummary": "bearer|basic / dicomweb / wado / none / dicom / dicom-tag / offset",
+      "status": "planned",
+      "outputQuality": "original-dicom",
+      "notes": "覆盖 Orthanc、dcm4chee 及标准实现"
+    },
+    {
+      "id": "dimse-generic",
+      "name": "传统 DIMSE PACS",
+      "product": "C-FIND / C-GET",
+      "adapter": "src/vendors/dimse-generic",
+      "capabilitiesSummary": "dimse-ae / dimse / dimse-cget / none / dicom / dicom-tag / none",
+      "status": "planned",
+      "outputQuality": "original-dicom",
+      "notes": "需医院开放 104/11112 端口并授权 AE Title"
+    }
+  ]
+}

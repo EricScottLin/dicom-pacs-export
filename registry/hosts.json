@@ -1,0 +1,20 @@
+{
+  "_comment": "默认不含任何真实医院映射。host→vendor 属于使用者本地私有信息；是否公开由使用者自己决定。",
+  "version": 1,
+  "entries": [],
+  "_example": {
+    "_comment": "如果要登记，格式如下。请勿把真实医院名或域名提交到公开仓库。",
+    "host": "pacs.example.cn",
+    "vendor": "efilm-2.0",
+    "label": null,
+    "tenant": null,
+    "confidence": "confirmed",
+    "evidence": {
+      "type": "field-test",
+      "ref": "本机实测",
+      "reportedAt": "YYYY-MM-DD"
+    },
+    "verifiedAt": "YYYY-MM-DD",
+    "notes": ""
+  }
+}

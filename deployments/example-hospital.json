@@ -1,0 +1,11 @@
+{
+  "_comment": "本地部署配置示例。复制成 <hospital>.json 后填写。本地配置优先级高于 registry/hosts.json。",
+  "vendor": "efilm-2.0",
+  "label": "示例医院",
+  "baseUrl": "https://pacs.example.cn",
+  "share": {
+    "pathPattern": "/efilmApi/share/QR",
+    "queryKeys": ["no", "e", "rtCode", "rtType", "v", "shareInfo"]
+  },
+  "overrides": {}
+}
