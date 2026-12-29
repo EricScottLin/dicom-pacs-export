@@ -1,8 +1,8 @@
-# pacs-export
+# dicom-pacs-export
 
 从各种医院影像来源（网页分享链接、DICOMweb 服务器、传统 DIMSE PACS）把影像归到本地的通用框架。
 
-工作名，可改。目标不是"支持某一家医院的 PACS"，而是**让新增一家厂商只写一个适配器**。
+CLI 命令名仍是 `pacs-export`（包名是 `dicom-pacs-export`）。目标不是"支持某一家医院的 PACS"，而是**让新增一家厂商只写一个适配器**。
 
 医院是采购方不是研发方：同一厂商在 N 家医院部署的是同一套软件，接口、DOM、加密基本一致，只有域名和租户不同。所以适配器绑定**厂商/产品**，`N 家医院 ≈ 1 个适配器 + N 行配置`。参见 [docs/40-vendor-landscape.md](docs/40-vendor-landscape.md)。
 

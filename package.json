@@ -1,9 +1,10 @@
 {
-  "name": "pacs-export",
+  "name": "dicom-pacs-export",
   "version": "0.1.0",
   "description": "通用医院影像导出框架：厂商适配器 + host 登记表，支持网页分享链接 / DICOMweb / DIMSE",
   "main": "src/index.js",
   "bin": {
+    "dicom-pacs-export": "bin/pacs-export.js",
     "pacs-export": "bin/pacs-export.js"
   },
   "engines": {
