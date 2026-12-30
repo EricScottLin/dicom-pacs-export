@@ -185,6 +185,17 @@ async function cmdFingerprint(positional, flags) {
   }
 }
 
+/** 从命令行/环境变量组装认证信息 */
+function buildAuth(flags) {
+  if (flags.basic && String(flags.basic).includes(':')) {
+    const [user, ...rest] = String(flags.basic).split(':');
+    return { type: 'basic', user, password: rest.join(':') };
+  }
+  const token = flags.token || process.env.PACS_EXPORT_TOKEN;
+  if (token) return { type: 'bearer', token };
+  return null;
+}
+
 /* ------------------------------ download ------------------------------ */
 
 async function cmdDownload(positional, flags) {
@@ -209,7 +220,13 @@ async function cmdDownload(positional, flags) {
   }
 
   let vendorId = flags.vendor || resolution.vendor;
-  const needsBrowserAdapter = (a) => a && a.capabilities.auth !== 'dimse-ae';
+  // 只有"在页面里发请求"或"驱动页面"的适配器才需要浏览器。
+  // DICOMweb / DIMSE 是直接走 HTTP / 网络协议，不需要。
+  const needsBrowserAdapter = (a) => {
+    if (!a) return false;
+    const c = a.capabilities;
+    return ['api', 'dom', 'ui'].includes(c.discover) || ['api', 'ui-driven'].includes(c.acquire);
+  };
 
   let browser = null;
   let openCtx = { url };
@@ -231,6 +248,12 @@ async function cmdDownload(positional, flags) {
         executablePath: flags.chrome,
       });
       openCtx = browser;
+    } else {
+      // 非浏览器类来源（DICOMweb 等）：只需要地址与认证信息
+      openCtx = {
+        url,
+        auth: buildAuth(flags),
+      };
     }
 
     if (!vendorId) {
@@ -326,6 +349,8 @@ download 选项：
   --vendor <id>       指定适配器，跳过自动探测
   --headed            显示浏览器窗口（需要人工登录时用）
   --chrome <路径>     指定 Chromium/Chrome 可执行文件
+  --token <token>     DICOMweb 的 Bearer token（也可用环境变量 PACS_EXPORT_TOKEN）
+  --basic <user:pass> DICOMweb 的 Basic 认证
   --no-registry       离线模式：只用本地 deployments，不读公共登记表
   --verbose           打印逐帧进度
 

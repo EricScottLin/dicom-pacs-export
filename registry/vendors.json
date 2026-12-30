@@ -28,9 +28,9 @@
       "product": "QIDO-RS + WADO-RS",
       "adapter": "src/vendors/dicomweb-generic",
       "capabilitiesSummary": "bearer|basic / dicomweb / wado / none / dicom / dicom-tag / offset",
-      "status": "planned",
+      "status": "experimental",
       "outputQuality": "original-dicom",
-      "notes": "覆盖 Orthanc、dcm4chee 及标准实现"
+      "notes": "已实现 QIDO-RS + WADO-RS，含 multipart/related 解析；本地假服务器测试覆盖认证、枚举、取图、落盘"
     },
     {
       "id": "dimse-generic",
