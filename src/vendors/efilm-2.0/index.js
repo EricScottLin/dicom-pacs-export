@@ -3,156 +3,233 @@
 /**
  * eFilm 网页查看器 2.0（/adicomview/）
  *
- * 实测于一处 eFilm 部署（平台与医院信息不在此记录）。
- * 实测结果：多序列、数百张影像；元数据可解出完整 DICOM 字段。
+ * 采集方式：**api 直调**，不驱动界面。
  *
- * 这套平台的三个特点决定了实现方式：
+ * 这是重写后的版本。原先的实现靠"切序列 + 滚轮翻页 + 截获 XHR"，有两个无法克服的问题：
+ * 1. 查看器会并发预取相邻序列，截获范围无法按序列隔离（数据会混）
+ * 2. 同一张图会以多种分辨率被请求（缩略图 128px、显示尺寸、原始尺寸），
+ *    去重后仍会同时存在，导致"页数对不上"
  *
- * 1. **没有"取第 N 张"的接口**。影像由查看器懒加载，必须真的切序列、滚轮翻页，
- *    再从 XHR 里截获 → capabilities.acquire = 'ui-driven'、paging = 'lazy'
- * 2. **getJpeg 的响应体就是明文 JPEG**（不是密文），无需解密
- * 3. **getInfo 的响应是加密信封**，但密钥就在页面里 → 在页面上下文用页面自己的
- *    getAes/privateRSA 解密，密钥不落到 Node 侧
+ * 现在的做法基于三个实测事实：
+ * 1. `getStudy` 一次返回该检查的**全部影像**，每条自带 `seriesNumber` 与 `filePath`
+ * 2. 请求参数在**加密之前**可以被截获（包住 CryptoJS.AES.encrypt），里面就是 filePath
+ * 3. 页面自带 `encryptAjaxParam` / `getAes` / `privateRSA`，可以在页面里构造合法请求
  *
- * 另外两个坑（都已在代码里处理）：
- * - 缩略图上写的张数不可信（写 17，实际 59 层；写 108，实际 472 层）→ imageCount 置 null
- * - 图像与层信息是两串独立响应，必须按 sopInstanceUid 配对，不能靠顺序
+ * 于是：枚举用 getStudy，取图用 getInfo + getJpeg，按 filePath 精确归属，
+ * 想取多大分辨率就传多大的 rows/columns。既没有污染，也没有分辨率混杂。
+ *
+ * 隐私：`filePath` 里含有患者号与检查 UID，它只在页面上下文与内存中存在，
+ * 不写入任何产出、不写入日志。
  */
 
-const crypto = require('node:crypto');
 const { AdapterError } = require('../../core/errors');
 
-/** 页面 DOM 约定（换平台时改这里） */
 const SEL = {
   seriesItem: '.order-info-part',
-  seriesUidAttr: 'data-seriesuid',
-  seriesLabel: '.thumb-series-number',
   studyPanel: '.panelCanvas-study',
-  currentFrame: '.current-frames',
-  frameTotal: '.frames',
 };
 
 /** 分享链接失效时页面上常见的提示词 */
 const EXPIRED_HINTS = ['分享链接不存在', '链接已失效', '链接已过期', '分享已过期', '分享已取消', '二维码已失效'];
 
 /**
- * 在页面上下文里读序列列表。
- * 返回裸数据，由适配器统一成 Series 结构。
+ * 在页面自身脚本之前注入：包住 CryptoJS.AES.encrypt 抓密文前的明文，
+ * 并在 XHR.send 时把"最近一次明文"与该请求绑定。
+ *
+ * 为什么可行：`var CryptoJS = ...` 在全局赋值时会走我们预先定义的 setter。
  */
-function scriptListSeries() {
-  return `(() => {
-    const items = [...document.querySelectorAll('${SEL.seriesItem}')];
-    return items.map((el, i) => ({
-      index: i,
-      seriesUid: el.getAttribute('${SEL.seriesUidAttr}') || null,
-      label: (el.innerText || '').replace(/\\s+/g, ' ').trim(),
-    }));
-  })()`;
-}
+const TAP_SCRIPT = `(() => {
+  if (window.__PACS_TAP) return;
+  window.__PACS_TAP = { plain: [], req: [], templates: {}, urls: {} };
+  const T = window.__PACS_TAP;
 
-/**
- * 在页面上下文里切到第 idx 个序列。
- * 注意：缩略图没绑 onclick，原生点击无效，必须派发 MouseEvent（实测可行）。
- */
-function scriptSelectSeries(idx) {
-  return `(() => {
-    const items = [...document.querySelectorAll('${SEL.seriesItem}')];
-    const el = items[${idx}];
-    if (!el) return { ok: false, reason: 'no-such-index' };
-    const r = el.getBoundingClientRect();
-    const opts = {
-      bubbles: true, cancelable: true,
-      clientX: Math.round(r.x + r.width / 2),
-      clientY: Math.round(r.y + r.height / 2),
-    };
-    for (const type of ['mousedown', 'mouseup', 'click']) {
-      el.dispatchEvent(new MouseEvent(type, opts));
-    }
-    return { ok: true };
-  })()`;
-}
+  let real;
+  try {
+    Object.defineProperty(window, 'CryptoJS', {
+      configurable: true,
+      get() { return real; },
+      set(v) {
+        real = v;
+        try {
+          const orig = v.AES.encrypt;
+          v.AES.encrypt = function (msg) {
+            try {
+              let s = null;
+              if (typeof msg === 'string') s = msg;
+              else if (msg && msg.sigBytes !== undefined) s = v.enc.Utf8.stringify(msg);
+              if (s) T.plain.push(String(s));
+            } catch (e) {}
+            return orig.apply(this, arguments);
+          };
+        } catch (e) {}
+      }
+    });
+  } catch (e) {}
 
-/** 读当前序列进度文本，用于判断是否翻到末尾 */
-function scriptStudyPanel() {
-  return `(() => {
-    const el = document.querySelector('${SEL.studyPanel}');
-    return el ? (el.innerText || '').replace(/\\s+/g, ' ').slice(0, 80) : null;
-  })()`;
-}
+  const OX = XMLHttpRequest.prototype.open;
+  const SX = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (m, u) { this.__u = String(u); return OX.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function (body) {
+    try {
+      const url = String(this.__u || '');
+      const plain = T.plain[T.plain.length - 1] || null;
+      T.req.push({ url, plain });
+      for (const name of ['getStudy', 'getInfo', 'getJpeg', 'getInitParam']) {
+        if (!T.urls[name] && url.indexOf(name) >= 0) T.urls[name] = url;
+        if (!T.templates[name] && url.indexOf(name) >= 0 && plain) {
+          try { T.templates[name] = JSON.parse(plain); } catch (e) {}
+        }
+      }
+    } catch (e) {}
+    return SX.apply(this, arguments);
+  };
+})();`;
 
-/**
- * 在页面上下文里解密 getInfo 的信封。
- * 用页面自己的 getAes / privateRSA / iv，密钥不离开页面。
- */
-function scriptDecryptEnvelope(envelope) {
+/** 页面是否就绪：加密函数、私钥、IV、模板都齐了 */
+function scriptReady() {
   return `(() => {
-    const env = ${JSON.stringify(envelope || {})};
-    const e = env.encrypt || env;
-    if (!e || !e.encryptData) return { ok: false, reason: 'no-encrypt-data' };
-    if (typeof getAes !== 'function' || typeof privateRSA === 'undefined') {
-      return { ok: false, reason: 'page-crypto-missing' };
-    }
-    let ivValue = null;
-    try { ivValue = (typeof iv === 'string') ? iv : null; } catch (err) { ivValue = null; }
-    if (!ivValue) return { ok: false, reason: 'page-iv-missing' };
-    const aesKey = getAes(e.aesKey, privateRSA);
-    const dec = CryptoJS.AES.decrypt(
-      CryptoJS.enc.Base64.stringify(CryptoJS.enc.Hex.parse(e.encryptData)),
-      CryptoJS.enc.Utf8.parse(aesKey),
-      { iv: CryptoJS.enc.Utf8.parse(ivValue), mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7 }
-    );
-    return { ok: true, plain: dec.toString(CryptoJS.enc.Utf8) };
-  })()`;
-}
-
-/**
- * 批量解密多个 getInfo 信封（一次 evaluate 完成）。
- * 逐条 evaluate 在薄层序列上要几百次往返，太慢。
- */
-function scriptDecryptEnvelopes(envelopes) {
-  return `(() => {
-    const list = ${JSON.stringify(envelopes || [])};
-    if (typeof getAes !== 'function' || typeof privateRSA === 'undefined') return null;
-    let ivValue = null;
-    try { ivValue = (typeof iv === 'string') ? iv : null; } catch (e) { ivValue = null; }
-    if (!ivValue) return null;
-    const out = [];
-    for (let k = 0; k < list.length; k++) {
-      try {
-        const env = list[k];
-        const e = env && (env.encrypt || env);
-        if (!e || !e.encryptData) { out.push(null); continue; }
-        const aesKey = getAes(e.aesKey, privateRSA);
-        const dec = CryptoJS.AES.decrypt(
-          CryptoJS.enc.Base64.stringify(CryptoJS.enc.Hex.parse(e.encryptData)),
-          CryptoJS.enc.Utf8.parse(aesKey),
-          { iv: CryptoJS.enc.Utf8.parse(ivValue), mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7 }
-        );
-        out.push(dec.toString(CryptoJS.enc.Utf8));
-      } catch (err) { out.push(null); }
-    }
-    return out;
-  })()`;
-}
-
-/** 页面是否已跳到查看器就绪状态 */
-function scriptReadySignal() {
-  return `(() => {
+    const T = window.__PACS_TAP || {};
     const body = (document.body && document.body.innerText) || '';
-    const expiredHits = ${JSON.stringify(EXPIRED_HINTS)}.filter((h) => body.includes(h));
+    const expired = ${JSON.stringify(EXPIRED_HINTS)}.filter((h) => body.indexOf(h) >= 0);
     return {
-      href: location.href,
-      seriesCount: document.querySelectorAll('${SEL.seriesItem}').length,
-      expiredHits,
       title: document.title,
+      expired,
+      hasCrypto: typeof encryptAjaxParam === 'function' && typeof getAes === 'function',
+      hasKeys: typeof privateRSA !== 'undefined' && typeof iv === 'string',
+      studyTemplate: !!T.templates && !!T.templates.getStudy,
+      infoTemplate: !!T.templates && !!T.templates.getInfo,
+      urls: (T && T.urls) || {},
+      seriesThumbs: document.querySelectorAll('${SEL.seriesItem}').length,
     };
   })()`;
 }
 
 /**
- * 把平台返回的层信息统一成框架的 CanonicalMeta。
- * 注意：字段来自实测的 getInfo 响应，逐项对应 DICOM 标签。
+ * 用截获到的 getStudy 明文模板重新加密并请求，拿回全部影像清单。
+ * 只回传结构性字段，且 **不含 filePath 之外的标识**（filePath 只在页面内用）。
  */
+function scriptFetchStudy() {
+  return `(async () => {
+    const T = window.__PACS_TAP || {};
+    const url = T.urls.getStudy;
+    const tpl = T.templates.getStudy;
+    if (!url || !tpl) return { ok: false, reason: 'no-study-template' };
+
+    const env = encryptAjaxParam(tpl);
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json;charset=UTF-8' },
+      body: JSON.stringify(env),
+    });
+    if (!res.ok) return { ok: false, reason: 'http-' + res.status };
+    const j = await res.json();
+    if (!j || !j.encrypt) return { ok: false, reason: 'no-encrypt', status: j && j.status };
+
+    const aes = getAes(j.encrypt.aesKey, privateRSA);
+    const text = CryptoJS.AES.decrypt(
+      CryptoJS.enc.Base64.stringify(CryptoJS.enc.Hex.parse(j.encrypt.encryptData)),
+      CryptoJS.enc.Utf8.parse(aes),
+      { iv: CryptoJS.enc.Utf8.parse(iv), mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7 }
+    ).toString(CryptoJS.enc.Utf8);
+    const data = JSON.parse(text);
+
+    const series = (data.series || []).map((s, si) => ({
+      index: si,
+      seriesUid: s.uid || null,
+      imageCount: (s.images || []).length,
+      images: (s.images || []).map((im) => ({
+        filePath: im.filePath,
+        seriesNumber: im.seriesNumber != null ? String(im.seriesNumber) : null,
+        instanceNumber: im.instanceNumber != null ? String(im.instanceNumber) : null,
+        imageNumber: im.imageNumber != null ? String(im.imageNumber) : null,
+        fileName: im.fileName || null,
+      })),
+    }));
+
+    return {
+      ok: true,
+      studyUid: data.uid || null,
+      seriesCount: data.seriesCount || series.length,
+      imageCount: data.imageCount || 0,
+      series,
+    };
+  })()`;
+}
+
+/**
+ * 取一张图：先 getInfo 拿元数据（含原始 rows/columns），再用原始分辨率 getJpeg。
+ * 模板来自截获的请求明文，只替换 filePath 与尺寸。
+ *
+ * @param {string} filePath
+ */
+function scriptFetchOne(filePath) {
+  return `(async () => {
+    const T = window.__PACS_TAP || {};
+    const fp = ${JSON.stringify(filePath)};
+    if (!T.urls.getInfo || !T.urls.getJpeg || !T.templates.getInfo || !T.templates.getJpeg) {
+      return { ok: false, reason: 'no-templates' };
+    }
+
+    const post = async (url, body) => {
+      const env = encryptAjaxParam(body);
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json;charset=UTF-8' },
+        body: JSON.stringify(env),
+      });
+      if (!res.ok) throw new Error('http-' + res.status);
+      return res;
+    };
+
+    const decryptJson = (j) => {
+      const aes = getAes(j.encrypt.aesKey, privateRSA);
+      return CryptoJS.AES.decrypt(
+        CryptoJS.enc.Base64.stringify(CryptoJS.enc.Hex.parse(j.encrypt.encryptData)),
+        CryptoJS.enc.Utf8.parse(aes),
+        { iv: CryptoJS.enc.Utf8.parse(iv), mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7 }
+      ).toString(CryptoJS.enc.Utf8);
+    };
+
+    // 1) 元数据
+    const infoBody = Object.assign({}, T.templates.getInfo, { filePath: fp });
+    const infoRes = await post(T.urls.getInfo, infoBody);
+    const infoJson = await infoRes.json();
+    if (!infoJson || !infoJson.encrypt) return { ok: false, reason: 'info-no-encrypt' };
+    let meta;
+    try { meta = JSON.parse(decryptJson(infoJson)); } catch (e) { return { ok: false, reason: 'info-decode' }; }
+
+    // 2) 原始分辨率的影像
+    const rows = Number(meta.rows) || null;
+    const columns = Number(meta.columns) || null;
+
+    // 两个接口要的 filePath 风格不同：
+    //   getInfo  : image/CT/<日期>/<...>
+    //   getJpeg  : D:/imgTempDir/FTP/ImageLibN/image/CT/<日期>/<...>
+    // 前缀从截获的模板里推导，不写死（不同部署可能不同）。
+    const jpegBody = Object.assign({}, T.templates.getJpeg, { filePath: (function () {
+      var iPath = T.templates.getInfo && T.templates.getInfo.filePath;
+      var jPath = T.templates.getJpeg && T.templates.getJpeg.filePath;
+      if (!iPath || !jPath || jPath.slice(-iPath.length) !== iPath) return fp;
+      var prefix = jPath.slice(0, jPath.length - iPath.length);
+      if (!prefix || fp.indexOf(prefix) === 0) return fp;
+      return prefix + fp;
+    })() });
+    if (rows && columns) { jpegBody.rows = rows; jpegBody.columns = columns; }
+
+    const jpegRes = await post(T.urls.getJpeg, jpegBody);
+    const ct = jpegRes.headers.get('content-type') || '';
+    const buf = new Uint8Array(await jpegRes.arrayBuffer());
+    let bin = '';
+    const CH = 0x8000;
+    for (let i = 0; i < buf.length; i += CH) bin += String.fromCharCode.apply(null, buf.subarray(i, i + CH));
+
+    return { ok: true, meta, b64: btoa(bin), contentType: ct, requestedRows: rows, requestedColumns: columns };
+  })()`;
+}
+
+/* ------------------------------------------------------------------ */
+
+/** 平台层信息 → 框架统一的 CanonicalMeta */
 function toCanonicalMeta(raw, extra = {}) {
   const num = (v) => (v === null || v === undefined || v === '' ? undefined : Number(v));
   const split = (v) => {
@@ -183,7 +260,6 @@ function toCanonicalMeta(raw, extra = {}) {
     studyDate: raw.studyDate || raw.contentDate,
     studyTime: raw.studyTime,
     manufacturer: raw.manufacturer,
-    // 默认不写进 DICOM，除非 --keep-phi
     patientName: raw.patientName,
     patientId: raw.patientId,
     patientBirthday: raw.patientBirthday,
@@ -194,35 +270,29 @@ function toCanonicalMeta(raw, extra = {}) {
 
 module.exports = {
   id: 'efilm-2.0',
-  version: '0.1.0',
+  version: '0.2.0',
   contract: 1,
 
   capabilities: {
     auth: 'share-link',
-    discover: 'ui',
-    acquire: 'ui-driven',
+    discover: 'api',
+    acquire: 'api',
     crypto: 'wrapped-key',
     payload: 'jpeg',
     metaSource: 'separate-response',
-    paging: 'lazy',
+    paging: 'none',
     needsHuman: false,
   },
 
-  // 导出给 core / 测试使用
   SEL,
   EXPIRED_HINTS,
+  TAP_SCRIPT,
   toCanonicalMeta,
-  scripts: {
-    scriptListSeries,
-    scriptSelectSeries,
-    scriptStudyPanel,
-    scriptDecryptEnvelope,
-    scriptDecryptEnvelopes,
-    scriptReadySignal,
-  },
+  seriesNumberOf,
+  scripts: { scriptReady, scriptFetchStudy, scriptFetchOne },
 
   async probe(ctx) {
-    const url = String(ctx && ctx.url ? ctx.url : '');
+    const url = String((ctx && ctx.url) || '');
     const evidence = [];
     let score = 0;
     if (url.includes('/efilmApi/share/')) {
@@ -234,237 +304,134 @@ module.exports = {
       evidence.push('URL 含 /adicomview/');
     }
     if (ctx && ctx.page) {
-      const sig = await ctx.page.evaluate(scriptReadySignal()).catch(() => null);
-      if (sig && sig.seriesCount > 0) {
+      const sig = await ctx.page.evaluate(scriptReady()).catch(() => null);
+      if (sig && (sig.seriesThumbs > 0 || sig.studyTemplate)) {
         score += 0.1;
-        evidence.push(`页面出现 ${sig.seriesCount} 个序列缩略图`);
+        evidence.push('页面出现查看器特征');
       }
     }
     return { score: Math.min(score, 1), evidence };
   },
 
+  /**
+   * open：安装明文截获器 → 重新导航（让拦截器先于页面脚本生效）→ 等模板就绪。
+   */
   async open(ctx) {
     const { page, ui } = ctx;
     if (!page) throw new AdapterError('UNSUPPORTED', 'eFilm 适配器需要浏览器会话');
 
-    // 分享链接自带令牌，打开后自动跳转到查看器；等缩略图出现即是就绪
-    await ui.waitFor(SEL.seriesItem, { timeout: 30000 }).catch(() => {});
+    const installed = await page.evaluate('typeof window.__PACS_TAP !== "undefined"').catch(() => false);
+    if (!installed) {
+      // 必须在页面自己的脚本之前注入，所以装完要重新导航一次
+      await page.client.send('Page.addScriptToEvaluateOnNewDocument', { source: TAP_SCRIPT });
+      const target = ctx.url || (await page.url());
+      await page.navigate(target, { timeoutMs: 60000 });
+      if (ui && typeof ui.sleep === 'function') await ui.sleep(8000);
+    }
 
-    const sig = await page.evaluate(scriptReadySignal());
-    if (sig.expiredHits && sig.expiredHits.length) {
-      throw new AdapterError('SESSION_EXPIRED', `页面提示「${sig.expiredHits[0]}」`);
+    // 等到加密函数与请求模板都就位
+    const deadline = Date.now() + 45000;
+    let sig = null;
+    for (;;) {
+      sig = await page.evaluate(scriptReady()).catch(() => null);
+      if (sig && sig.expired && sig.expired.length) {
+        throw new AdapterError('SESSION_EXPIRED', `页面提示「${sig.expired[0]}」`);
+      }
+      if (sig && sig.hasCrypto && sig.hasKeys && sig.studyTemplate) break;
+      if (Date.now() > deadline) {
+        throw new AdapterError(
+          'SESSION_EXPIRED',
+          '等待查看器就绪超时：没有截获到 getStudy 请求模板，分享链接可能已失效'
+        );
+      }
+      if (ui && typeof ui.sleep === 'function') await ui.sleep(500);
     }
-    if (!sig.seriesCount) {
-      throw new AdapterError('SESSION_EXPIRED', '未检测到序列列表，分享链接可能已失效或需要重新打开');
-    }
-    return {
-      kind: 'browser',
-      page,
-      capture: ctx.capture,
-      ui,
-      meta: { seriesCount: sig.seriesCount, href: sig.href },
-    };
+
+    return { kind: 'browser', page, ui, meta: { sig } };
   },
 
   async discover(session) {
-    const list = await session.page.evaluate(scriptListSeries());
-    if (!list.length) throw new AdapterError('SESSION_EXPIRED', '序列列表为空');
-    return [
-      {
-        studyUid: 'pending', // 查看器页不直接暴露 studyUid，取到第一帧后从元数据补
-        series: list.map((s, i) => ({
-          seriesUid: s.seriesUid || `index:${i}`,
-          seriesNumber: (s.label.match(/Se[:：]?\s*(\d+)/) || [])[1] || undefined,
-          description: s.label,
-          // 缩略图上的张数不可信，交给 core 以实际取到的为准
-          imageCount: null,
-          sortKey: i,
-          adapterRef: { index: i },
-        })),
-      },
-    ];
+    const r = await session.page.evaluate(scriptFetchStudy());
+    if (!r || !r.ok) {
+      throw new AdapterError('CAPTURE_EMPTY', `getStudy 失败：${(r && r.reason) || 'unknown'}`);
+    }
+
+    // 按序列号分组。
+    // 注意：接口返回的 seriesNumber 字段实测为空，真正的序列号在 fileName 前缀里
+    // （如 "0601_000008_..." → 序列 601，"0002_..." → 序列 2）。
+    const groups = new Map();
+    const all = [];
+    for (const s of r.series) for (const im of s.images) all.push(im);
+    for (const im of all) {
+      const key = seriesNumberOf(im);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(im);
+    }
+
+    const series = [...groups.entries()].map(([num, images], i) => ({
+      seriesUid: `se:${num}`,
+      seriesNumber: num,
+      description: `序列${num}`,
+      imageCount: images.length,
+      sortKey: Number(num),
+      adapterRef: { seriesNumber: num, images },
+    }));
+
+    if (!series.length) throw new AdapterError('CAPTURE_EMPTY', 'getStudy 没有返回任何影像');
+    return [{ studyUid: r.studyUid, series }];
   },
 
-  /**
-   * 取一帧。
-   *
-   * 实现策略：懒加载查看器没法"单点取一帧"，只能整序列预取。
-   * 第一次被调用时把整个序列滚一遍，把 (getJpeg, getInfo) 成对收进缓冲；
-   * 之后按 index 出队。core 负责去重与排序，所以这里允许重复吐出。
-   */
   async acquire(session, task) {
-    const { capture, page, ui } = session;
-    if (!capture || !ui) {
-      throw new AdapterError('UNSUPPORTED', '缺少 capture/ui 注入，core 未按 ui-driven 初始化');
+    const images = (task.adapterRef && task.adapterRef.images) || [];
+    const idx = typeof task.index === 'number' ? task.index : 0;
+    if (idx < 0 || idx >= images.length) return null; // 序列耗尽
+
+    const img = images[idx];
+    const r = await session.page.evaluate(scriptFetchOne(img.filePath));
+    if (!r || !r.ok) {
+      throw new AdapterError('CAPTURE_EMPTY', `取图失败：${(r && r.reason) || 'unknown'}`);
     }
 
-    const ref = task.adapterRef || {};
-    const idx = ref.index;
+    const meta = toCanonicalMeta(r.meta, {
+      seriesNumber: meta0(r.meta, 'seriesNumber') || task.seriesNumber,
+    });
 
-    // 该序列已经预取过：按索引取，越界表示没有更多帧（契约约定返回 null）
-    const buffers = session.meta && session.meta.buffers;
-    if (buffers && buffers.has(task.seriesUid)) {
-      const list = buffers.get(task.seriesUid);
-      const i = typeof task.index === 'number' ? task.index : 0;
-      return i >= 0 && i < list.length ? list[i] : null;
-    }
-
-    // 否则整序列预取
-    await capture.reset();
-    await page.evaluate(scriptSelectSeries(idx));
-    await ui.waitFor(SEL.studyPanel, { timeout: 15000 }).catch(() => {});
-
-    const frames = await prefetchSeries(session, task);
-    if (!frames.length) {
-      throw new AdapterError('CAPTURE_EMPTY', `序列 ${task.seriesUid} 未取到任何影像`);
-    }
-    session.meta.buffers = session.meta.buffers || new Map();
-    session.meta.buffers.set(task.seriesUid, frames);
-
-    const list = session.meta.buffers.get(task.seriesUid);
-    const i = typeof task.index === 'number' ? task.index : 0;
-    if (i >= list.length) return null;
-    return list[i];
+    return {
+      seriesUid: task.seriesUid,
+      index: idx,
+      bytes: Buffer.from(r.b64, 'base64'),
+      mime: r.contentType || 'image/jpeg',
+      meta,
+    };
   },
 
-  async decode(frame, ctx) {
-    // getJpeg 的响应体本身就是明文 JPEG
-    if (frame.mime && frame.mime.startsWith('image/jpeg')) {
-      return { bytes: frame.bytes, mime: 'image/jpeg', meta: frame.meta };
-    }
-
-    // getInfo 的响应是加密信封，在页面上下文解密
-    if (frame.mime && frame.mime.includes('json')) {
-      const envelope = JSON.parse(Buffer.from(frame.bytes).toString('utf8'));
-      const page = ctx && ctx.page;
-      if (!page) throw new AdapterError('DECODE_FAILED', '解密需要页面上下文，但当前没有 page');
-      const r = await page.evaluate(scriptDecryptEnvelope(envelope));
-      if (!r || !r.ok) {
-        throw new AdapterError('DECODE_FAILED', `页面内解密失败：${r && r.reason ? r.reason : 'unknown'}`);
-      }
-      const raw = JSON.parse(r.plain);
-      return {
-        bytes: Buffer.from(r.plain, 'utf8'),
-        mime: 'application/json',
-        meta: toCanonicalMeta(raw),
-      };
-    }
-
-    throw new AdapterError('UNSUPPORTED', `不认识的响应类型：${frame.mime}`);
+  async decode(frame) {
+    // 图像已经是明文 JPEG；元数据在 acquire 里已解好
+    return frame;
   },
 
   async close() {
-    /* 会话由 core 统一关闭 */
+    /* 会话由 core 关闭 */
   },
 };
 
-/* ------------------------------------------------------------------ */
-/* 内部实现                                                            */
-/* ------------------------------------------------------------------ */
-
-/**
- * 把一个序列滚到底，收集所有 (getJpeg, getInfo) 响应对。
- * 结束条件：连续若干次滚动没有新响应，或达到安全上限。
- */
-async function prefetchSeries(session, task) {
-  const { capture, ui, page } = session;
-  const jpegs = [];
-  const infos = [];
-  const seenHash = new Set();
-  let idleRounds = 0;
-
-  for (let round = 0; round < MAX_SCROLL_ROUNDS; round++) {
-    await ui.scroll(250);
-    await ui.sleep(240);
-
-    let got = 0;
-
-    // 影像流：按内容去重（懒加载会重复吐同一帧）
-    for (;;) {
-      const j = await capture.take(/getJpeg/, { waitMs: 0 });
-      if (!j) break;
-      got++;
-      if (!j.responseBytes || j.responseBytes.length < 128) continue;
-      const h = crypto.createHash('sha1').update(j.responseBytes).digest('hex');
-      if (seenHash.has(h)) continue;
-      seenHash.add(h);
-      jpegs.push(j);
-    }
-
-    // 元数据流：单独收集，不与影像流交替配对
-    for (;;) {
-      const inf = await capture.take(/getInfo/, { waitMs: 0 });
-      if (!inf) break;
-      got++;
-      const text = inf.responseText || (inf.responseBytes ? Buffer.from(inf.responseBytes).toString('utf8') : null);
-      if (text) infos.push(text);
-    }
-
-    idleRounds = got === 0 ? idleRounds + 1 : 0;
-    if (idleRounds >= IDLE_ROUNDS) break;
+/** 从 fileName 前缀解析真实序列号，退而求其次用 seriesNumber 字段 */
+function seriesNumberOf(im) {
+  const fn = String(im.fileName || '');
+  const m = /^(\d{2,6})_/.exec(fn);
+  if (m) {
+    const n = Number(m[1]);
+    if (Number.isFinite(n)) return String(n);
   }
-
-  // 批量解密层信息（一次往返）
-  let metas = [];
-  if (infos.length && page) {
-    const envelopes = infos
-      .map((t) => {
-        try {
-          return JSON.parse(t);
-        } catch {
-          return null;
-        }
-      })
-      .filter(Boolean);
-    try {
-      const plainList = await page.evaluate(scriptDecryptEnvelopes(envelopes));
-      if (Array.isArray(plainList)) {
-        metas = plainList.map((p) => {
-          if (!p) return null;
-          try {
-            return toCanonicalMeta(JSON.parse(p));
-          } catch {
-            return null;
-          }
-        });
-      }
-    } catch {
-      metas = [];
-    }
+  const sn = im.seriesNumber;
+  if (sn !== undefined && sn !== null && String(sn).trim() !== '') {
+    const n = Number(sn);
+    return Number.isFinite(n) ? String(n) : String(sn).trim();
   }
-
-  // 已知未解决问题（见 issue #0003）：
-  // 查看器会并发预取相邻序列，全局截获无法按序列隔离，
-  // 因此 jpegs 里可能混入其他序列的影像。这里做一次一致性诊断，
-  // 把可疑情况暴露出来，而不是静默产出错误数据。
-  const diag = {
-    captured: jpegs.length,
-    metadata: metas.length,
-    matchedSeries: 0,
-    scopingSuspected: false,
-  };
-  const targetPrefix = String(task.seriesUid || '').slice(0, 25);
-  if (targetPrefix) {
-    for (const m of metas) {
-      const sid = m && m.seriesInstanceUid ? String(m.seriesInstanceUid) : '';
-      if (sid && sid.slice(0, 25) === targetPrefix) diag.matchedSeries++;
-    }
-    if (metas.length && diag.matchedSeries / metas.length < 0.5) diag.scopingSuspected = true;
-  }
-  session.meta.lastPrefetchDiag = diag;
-
-  // 按序配对：两条流都是按"每张影像一次请求"的顺序产生的，
-  // 影像侧已去重，元数据侧天然 1:1，因此按下标配对。
-  return jpegs.map((j, i) => ({
-    seriesUid: task.seriesUid,
-    index: i,
-    bytes: j.responseBytes,
-    mime: j.contentType || 'image/jpeg',
-    meta: metas[i] || undefined,
-    metaPaired: !!metas[i],
-  }));
+  return '0';
 }
 
-/** 滚动轮次上限与"连续无新数据"判停阈值 */
-const MAX_SCROLL_ROUNDS = 400;
-const IDLE_ROUNDS = 10;
+function meta0(raw, key) {
+  const v = raw && raw[key];
+  return v === null || v === undefined ? undefined : String(v).trim();
+}

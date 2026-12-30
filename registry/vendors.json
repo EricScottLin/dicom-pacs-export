@@ -7,10 +7,10 @@
       "name": "eFilm 网页查看器 2.0",
       "product": "云影像分享查看器（/adicomview/）",
       "adapter": "src/vendors/efilm-2.0",
-      "capabilitiesSummary": "share-link / ui / ui-driven / wrapped-key / jpeg / separate-response / lazy",
-      "status": "experimental",
+      "capabilitiesSummary": "share-link / api / api / wrapped-key / jpeg / separate-response / none",
+      "status": "beta",
       "outputQuality": "rendered-jpeg",
-      "notes": "已实测：806 张影像，元数据经 getInfo 解密可得完整 DICOM 字段"
+      "notes": "api 直调：getStudy 一次拿全量实例清单，按 filePath 精确取图；已实测整序列层面位置严格单调"
     },
     {
       "id": "sm4-vue",

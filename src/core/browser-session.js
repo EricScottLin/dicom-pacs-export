@@ -51,6 +51,7 @@ async function openBrowserSession(opts = {}) {
   }
 
   return {
+    url, // 原始地址：适配器重新导航时必须用它，而不是当前页面路由
     page: session.page,
     client: session.client,
     capture,

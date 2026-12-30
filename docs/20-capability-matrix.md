@@ -11,14 +11,14 @@
 
 | 适配器 | auth | discover | acquire | crypto | payload | metaSource | paging | needsHuman |
 |---|---|---|---|---|---|---|---|---|
-| `efilm-2.0` | share-link | ui | ui-driven | wrapped-key | jpeg | separate-response | lazy | false |
+| `efilm-2.0` | share-link | api | api | wrapped-key | jpeg | separate-response | none | false |
 | `sm4-vue` | share-link | api | api | page-fn | dicom | dicom-tag | offset | false |
 | `dicomweb-generic` | bearer / basic | dicomweb | wado | none | dicom | dicom-tag | offset | false |
 | `dimse-generic` | dimse-ae | dimse | dimse-cget | none | dicom | dicom-tag | none | false |
 | `login-form-generic` | login-form | api | api | page-fn | dicom | dicom-tag | offset | false |
 | `manual-viewer` | manual | ui | ui-driven | wrapped-key | jpeg | none | lazy | **true** |
 
-状态说明：`efilm-2.0` 已实测可用；`sm4-vue` 来自上游项目已验证；其余为规划中的通用实现。
+状态说明：`efilm-2.0` 已实测可用（**api 直调**，见 docs/70-efilm-notes.md）；`sm4-vue` 来自上游项目已验证；其余为规划中的通用实现。
 
 ## 2. 维度详解
 
@@ -76,6 +76,12 @@ capture.reset()
 ```
 
 ### 2.4 crypto —— 数据是明文还是加密
+
+> **重要经验（eFilm 实测）**：`encryptAjaxParam` 这类"页面内加密"的平台，
+> 加密**之前**的明文可以在页面里截获（包住 `CryptoJS.AES.encrypt` 即可）。
+> 拿到明文后，请求参数（常常包含 filePath / 实例 UID）就完全可见，
+> 于是可以把"只能翻页截获"变成"按 UID 精确直调"。详见 docs/70-efilm-notes.md。
+
 
 | 取值 | 特征 | 实现要点 |
 |---|---|---|
