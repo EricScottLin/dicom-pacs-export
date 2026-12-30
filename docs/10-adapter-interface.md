@@ -361,20 +361,62 @@ class AdapterError extends Error {
 
 **所有重试与退避都在 core**，适配器不写 sleep 循环。
 
-## 9. 参考实现 A：efilm-2.0（UI 驱动）
+## 9. 参考实现 A：efilm-2.0（api 直调）
 
-能力：`share-link / ui / ui-driven / wrapped-key / jpeg / separate-response / lazy`
+**重要**：这个适配器最初是 `ui-driven`（切序列 + 滚轮翻页 + 截获 XHR），后来重写成了 `api`。
+这次重写本身就是一条重要的设计教训，完整记录见 [docs/70-efilm-notes.md](70-efilm-notes.md)。
+
+### 9.1 为什么放弃 UI 驱动
+
+`ui-driven` 有两个无法克服的问题：
+
+1. 查看器会**并发预取相邻序列**，全局截获无法按序列隔离
+2. 同一张图会以**多种分辨率**被请求（缩略图 / 显示尺寸 / 原始尺寸），去重后仍并存
+
+结果是拿到的数据既混又不全。这不是实现不够细，是路线本身有问题。
+
+### 9.2 现在的做法
+
+三个实测事实让 api 直调成为可能：
+
+| 事实 | 用途 |
+|---|---|
+| `getStudy` 一次返回全部影像，每条自带 `fileName`（前 4 位是序列号）与 `filePath` | 枚举不用翻页 |
+| 请求参数在**加密之前**可在页面内截获（包住 `CryptoJS.AES.encrypt`） | 拿到 `filePath` 与请求模板 |
+| 页面自带 `encryptAjaxParam` / `getAes` / `privateRSA` / `iv` | 在页面内构造合法请求并解密响应 |
 
 流程映射：
 
-| 阶段 | 这家医院的实际动作 |
+| 阶段 | 动作 |
 |---|---|
-| `open` | 导航分享链接 → 等待跳到 `/adicomview/toOtherPage` → 等查看器就绪（出现 `.order-info-part`） |
-| `discover` | 读 `.order-info-part` 的 `data-seriesuid` 与缩略图文字；`imageCount` 标记为未知（缩略图数字不可信） |
-| `acquire` | ① `capture.reset()` ② 点对应序列缩略图 ③ 滚轮翻页直到末尾 ④ `capture.wait(/getJpeg/)` 取出图像，`capture.wait(/getInfo/)` 取出层信息 |
-| `decode` | `getJpeg` 响应本身是明文 JPEG，直接用；`getInfo` 响应是加密 JSON，用页面内 `getAes(aesKey, privateRSA)` + AES-CBC 解出 `CanonicalMeta` |
+| `open` | 注入明文截获器 → **重新导航**（让拦截器先于页面脚本）→ 等到加密函数与请求模板就绪 |
+| `discover` | `getStudy` → 按 `fileName` 前缀分组（`seriesNumber` 字段实测为空） |
+| `acquire` | 逐条：`getInfo` 拿元数据 → 用元数据里的 `rows/columns` 调 `getJpeg` 取原始分辨率 |
+| `decode` | JPEG 是明文，恒等；元数据已在 `acquire` 里解好 |
 
-关键点，也是通用设计里最该保留的一条：**图像与元数据成对返回，按 SOP UID 配对**。core 不假设顺序一致，用 `sopInstanceUid` 关联。
+### 9.3 两个必须记住的坑
+
+1. **两个接口的 `filePath` 前缀不同**。`getInfo` 用相对路径（`image/CT/...`），
+   `getJpeg` 要机器绝对前缀（`D:/imgTempDir/FTP/...`）。用错会得到 **HTTP 200 但空响应体**。
+   适配器从两个截获模板的路径差异推导前缀，不硬编码。
+2. **明文里含 `filePath`，而 `filePath` 含患者号与检查 UID**。它只在页面上下文里流转，
+   绝不写入产出、日志或指纹报告。
+
+### 9.4 验证
+
+- 单序列取到的帧数 == 真实层数
+- 层面位置在法向量上的投影全部唯一且严格单调递增
+- 封装成 Part 10 DICOM 后 pydicom 可解码
+
+### 9.5 给同类平台的推广
+
+遇到"页面内加密 + 懒加载查看器"的平台，先按这个顺序试，别一上来就做 UI 驱动：
+
+1. 有没有"一次返回全部实例清单"的接口？
+2. 请求参数能不能在加密前截获？
+3. 页面是否暴露加密函数与密钥？
+
+三个都"是" → api 直调；都"否" → 才退回 UI 驱动。
 
 ## 10. 参考实现 B：sm4-vue（API 驱动）
 

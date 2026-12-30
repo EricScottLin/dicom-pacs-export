@@ -135,6 +135,7 @@ pacs-export/
 | [docs/40-vendor-landscape.md](docs/40-vendor-landscape.md) | 厂商格局：公开资料能查到什么、招投标数据源、技术指纹识别 |
 | [THIRD_PARTY.md](THIRD_PARTY.md) | 第三方参考与许可证清单、依赖规则、如何引入新依赖 |
 | [PRIVACY.md](PRIVACY.md) | 隐私与脱敏规则（硬约束）：什么绝对不能出现、平台匿名描述规范 |
+| [docs/70-efilm-notes.md](docs/70-efilm-notes.md) | eFilm 实测笔记：明文截获、两个 filePath 前缀坑、为什么放弃 UI 驱动 |
 | [docs/research/README.md](docs/research/README.md) | **研究任务分工图**：9 个可并行的外部调研任务及其解锁关系 |
 | [docs/50-hospital-registry.md](docs/50-hospital-registry.md) | 医院登记表：host 索引、Schema、解析优先级、置信度与过期、冲突处理、维护方式 |
 
