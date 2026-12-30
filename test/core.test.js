@@ -45,10 +45,10 @@ test('灰度 JPEG 封装成合法 Part 10 DICOM', () => {
       sliceThickness: 5,
       windowCenter: 40,
       windowWidth: 350,
-      studyInstanceUid: '1.2.840.113619.2.1',
-      seriesInstanceUid: '1.2.840.113619.2.1.5',
-      sopInstanceUid: '1.2.840.113619.2.1.5.6',
-      frameOfReferenceUid: '1.2.840.113619.2.1.5.6.7',
+      studyInstanceUid: '1.2.826.0.1.3680043.10.1337.100.1',
+      seriesInstanceUid: '1.2.826.0.1.3680043.10.1337.100.1.5',
+      sopInstanceUid: '1.2.826.0.1.3680043.10.1337.100.1.5.6',
+      frameOfReferenceUid: '1.2.826.0.1.3680043.10.1337.100.1.5.6.7',
     },
   });
   assert.strictEqual(info.components, 1);

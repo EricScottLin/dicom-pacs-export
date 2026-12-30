@@ -17,10 +17,14 @@
 ### 2.1 生成
 
 ```bash
-pacs-export doctor --report > fingerprint.json
+pacs-export fingerprint "<分享链接>" --out fingerprint.json
+# 或：pacs-export doctor --report "<分享链接>"
 ```
 
 它做三件事：打开链接、观察页面发出的请求、**把观察结果脱敏**成纯结构描述。
+
+> 已实现（`src/core/fingerprint.js`）。输出前会用 `src/core/privacy.js` 自检，
+> 命中任何原始值（域名、分享令牌、实例 UID、患者信息）就**拒绝输出**，而不是提醒你手改。
 
 ### 2.2 格式
 

@@ -9,6 +9,7 @@
  *   pacs-export download <url>       下载到本地
  */
 
+const fs = require('node:fs');
 const path = require('node:path');
 
 const { Registry } = require('../src/core/registry');
@@ -16,6 +17,7 @@ const { loadAdapters, probe } = require('../src/core/adapters');
 const { validateAdapter } = require('../src/core/contract');
 const { run } = require('../src/core/pipeline');
 const { openBrowserSession } = require('../src/core/browser-session');
+const { captureFingerprint } = require('../src/core/fingerprint');
 const { AdapterError, CODES } = require('../src/core/errors');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -92,7 +94,10 @@ async function cmdResolve(positional) {
 
 /* ------------------------------ doctor ------------------------------ */
 
-function cmdDoctor() {
+function cmdDoctor(flags = {}) {
+  if (flags.report && typeof flags.report === 'string') {
+    return cmdFingerprint([flags.report], flags);
+  }
   let failures = 0;
 
   console.log('== 登记表 ==');
@@ -136,6 +141,48 @@ function cmdDoctor() {
 
   console.log(`\n${failures ? `❌ ${failures} 处问题` : '✅ 全部通过'}`);
   return failures ? 1 : 0;
+}
+
+/* ------------------------------ fingerprint ------------------------------ */
+
+async function cmdFingerprint(positional, flags) {
+  const url = positional[0];
+  if (!url) {
+    console.error('用法：pacs-export fingerprint <分享链接> [--out 文件] [--wait 毫秒] [--headed]');
+    return 2;
+  }
+  const headed = flags.headed === true || flags.headed === 'true';
+  const waitMs = Number(flags.wait || 12000);
+
+  let browser = null;
+  try {
+    console.error(`打开页面${headed ? '（有头）' : ''}，等待 ${waitMs}ms 观察请求…`);
+    browser = await openBrowserSession({
+      url,
+      headless: !headed,
+      executablePath: flags.chrome,
+    });
+    await browser.ui.sleep(waitMs);
+
+    const fp = await captureFingerprint({
+      url,
+      page: browser.page,
+      capture: browser.capture,
+      maxSamples: Number(flags.samples || 25),
+    });
+
+    const json = JSON.stringify(fp, null, 2);
+    if (flags.out) {
+      fs.writeFileSync(path.resolve(flags.out), json, 'utf8');
+      console.error(`✅ 指纹已写入 ${path.resolve(flags.out)}（已通过隐私自检）`);
+    } else {
+      console.log(json);
+    }
+    console.error(`\n观察到 ${fp.endpoints.length} 个不同端点；建议能力：${JSON.stringify(fp.verdict.suggestedCapabilities)}`);
+    return 0;
+  } finally {
+    if (browser && typeof browser.close === 'function') browser.close();
+  }
 }
 
 /* ------------------------------ download ------------------------------ */
@@ -263,6 +310,13 @@ function usage() {
   pacs-export resolve <分享链接或主机名>   解析该平台该用哪个适配器
   pacs-export download <分享链接>          下载到本地
   pacs-export doctor                      校验登记表与适配器契约
+  pacs-export fingerprint <分享链接>       生成脱敏平台指纹（用于提 issue / 选适配器）
+  pacs-export doctor --report <分享链接>   同上
+
+fingerprint 选项：
+  --out <文件>        输出到文件（默认打印到 stdout）
+  --wait <毫秒>       观察多久的请求（默认 12000）
+  --samples <n>       最多采样多少个端点（默认 25）
 
 download 选项：
   --out <目录>        输出目录（默认 ./out）
@@ -291,7 +345,8 @@ async function main(argv) {
       return 0;
     }
     if (cmd === 'resolve') return await cmdResolve(positional);
-    if (cmd === 'doctor') return cmdDoctor();
+    if (cmd === 'doctor') return await cmdDoctor(flags);
+    if (cmd === 'fingerprint') return await cmdFingerprint(positional, flags);
     if (cmd === 'download') return await cmdDownload(positional, flags);
 
     console.error(`未知命令：${cmd}\n`);
@@ -302,6 +357,11 @@ async function main(argv) {
       console.error(`❌ ${e.toUserLine()}`);
       if (e.detail && Object.keys(e.detail).length) console.error(JSON.stringify(e.detail, null, 2));
       return e.fatal ? 3 : 1;
+    }
+    if (e && e.code === 'PRIVACY_VIOLATION') {
+      console.error(`❌ ${e.message}`);
+      console.error('   已拒绝输出：报告里疑似包含原始值。请把这个情况提 issue。');
+      return 3;
     }
     console.error(`❌ ${e && e.message ? e.message : e}`);
     if (process.env.PACS_EXPORT_DEBUG && e && e.stack) console.error(e.stack);

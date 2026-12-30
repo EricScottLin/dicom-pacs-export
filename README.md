@@ -71,6 +71,9 @@ pacs-export download "<分享链接>" --out ./out --series 2,3 --keep-phi
 
 # 校验环境与适配器
 pacs-export doctor
+
+# 生成脱敏平台指纹（想为某个平台贡献适配器时用这个，不要贴真实链接）
+pacs-export fingerprint "<分享链接>" --out fingerprint.json
 ```
 
 中断直接重跑即可：已写入的文件会跳过（`.progress.json` 记录）。
