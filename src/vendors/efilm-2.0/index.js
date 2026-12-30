@@ -301,9 +301,13 @@ module.exports = {
     const ref = task.adapterRef || {};
     const idx = ref.index;
 
-    // 命中缓冲直接返回
-    const cached = takeFromBuffer(session, task);
-    if (cached) return cached;
+    // 该序列已经预取过：按索引取，越界表示没有更多帧（契约约定返回 null）
+    const buffers = session.meta && session.meta.buffers;
+    if (buffers && buffers.has(task.seriesUid)) {
+      const list = buffers.get(task.seriesUid);
+      const i = typeof task.index === 'number' ? task.index : 0;
+      return i >= 0 && i < list.length ? list[i] : null;
+    }
 
     // 否则整序列预取
     await capture.reset();
@@ -317,9 +321,10 @@ module.exports = {
     session.meta.buffers = session.meta.buffers || new Map();
     session.meta.buffers.set(task.seriesUid, frames);
 
-    const first = takeFromBuffer(session, task);
-    if (!first) throw new AdapterError('CAPTURE_EMPTY', '预取到影像但无法出队');
-    return first;
+    const list = session.meta.buffers.get(task.seriesUid);
+    const i = typeof task.index === 'number' ? task.index : 0;
+    if (i >= list.length) return null;
+    return list[i];
   },
 
   async decode(frame, ctx) {
@@ -356,16 +361,6 @@ module.exports = {
 /* ------------------------------------------------------------------ */
 /* 内部实现                                                            */
 /* ------------------------------------------------------------------ */
-
-function takeFromBuffer(session, task) {
-  const buffers = session.meta && session.meta.buffers;
-  if (!buffers) return null;
-  const list = buffers.get(task.seriesUid);
-  if (!list || !list.length) return null;
-  const i = typeof task.index === 'number' ? task.index : 0;
-  if (i >= list.length) return null;
-  return list[i];
-}
 
 /**
  * 把一个序列滚到底，收集所有 (getJpeg, getInfo) 响应对。

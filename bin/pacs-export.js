@@ -2,54 +2,78 @@
 'use strict';
 
 /**
- * 最小 CLI。
+ * CLI。
  *
- * 当前只实现两个命令，目的是让"三层解析"和"契约校验"能真正跑起来验证：
- *   pacs-export resolve <url>   三层解析：deployment → registry → 需要探测
- *   pacs-export doctor          校验登记表与所有适配器
- *
- * 下载流水线（discover/acquire/assemble）尚未接入，见 issues/ 待办。
+ *   pacs-export resolve <url>        三层解析：deployment → registry → 探测
+ *   pacs-export doctor               校验登记表与所有适配器
+ *   pacs-export download <url>       下载到本地
  */
 
-const fs = require('node:fs');
 const path = require('node:path');
 
 const { Registry } = require('../src/core/registry');
+const { loadAdapters, probe } = require('../src/core/adapters');
 const { validateAdapter } = require('../src/core/contract');
+const { run } = require('../src/core/pipeline');
+const { openBrowserSession } = require('../src/core/browser-session');
 const { AdapterError, CODES } = require('../src/core/errors');
 
 const ROOT = path.resolve(__dirname, '..');
-const VENDOR_DIR = path.join(ROOT, 'src', 'vendors');
 
-function loadAdapters() {
-  const out = [];
-  if (!fs.existsSync(VENDOR_DIR)) return out;
-  for (const name of fs.readdirSync(VENDOR_DIR)) {
-    if (name.startsWith('_')) continue;
-    const dir = path.join(VENDOR_DIR, name);
-    if (!fs.statSync(dir).isDirectory()) continue;
-    const file = path.join(dir, 'index.js');
-    if (!fs.existsSync(file)) continue;
-    out.push(require(file));
+/* ------------------------------ 参数解析 ------------------------------ */
+
+function parseArgs(argv) {
+  const flags = {};
+  const positional = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const key = a.slice(2);
+      const negated = key.startsWith('no-');
+      const name = negated ? key.slice(3) : key;
+      const next = argv[i + 1];
+      if (!negated && next !== undefined && !next.startsWith('--')) {
+        flags[name] = next;
+        i++;
+      } else {
+        flags[name] = !negated;
+      }
+    } else {
+      positional.push(a);
+    }
   }
-  return out;
+  return { flags, positional };
 }
 
-function loadRegistry() {
-  return Registry.load(ROOT);
+/* ------------------------------ 依赖加载 ------------------------------ */
+
+function loadRegistry(flags = {}) {
+  const includeRegistry = !(flags['no-registry'] === true || flags.noRegistry === true);
+  return Registry.load(ROOT, { includeRegistry });
 }
 
-function cmdResolve(argv) {
-  const url = argv[0];
+function adaptersOrEmpty() {
+  try {
+    return loadAdapters(ROOT);
+  } catch (e) {
+    console.error(`❌ ${e.message}`);
+    return new Map();
+  }
+}
+
+/* ------------------------------ resolve ------------------------------ */
+
+async function cmdResolve(positional) {
+  const url = positional[0];
   if (!url) {
     console.error('用法：pacs-export resolve <分享链接或主机名>');
-    process.exit(2);
+    return 2;
   }
   const reg = loadRegistry();
   const r = reg.resolve(url);
 
   console.log(`输入      ${url}`);
-  console.log(`解析结果  ${r.vendor ? r.vendor : '未知'}`);
+  console.log(`解析结果  ${r.vendor || '未知'}`);
   console.log(`来源      ${r.source || '无（需要运行时探测）'}`);
   console.log(`置信度    ${r.confidence || '-'}`);
   console.log(`需要探测  ${r.needsProbe ? '是' : '否'}`);
@@ -59,32 +83,35 @@ function cmdResolve(argv) {
     console.log('冲突候选：');
     for (const c of r.candidates) console.log(`  - ${c.host} → ${c.vendor}（${c.label || '无标签'}）`);
   }
-
   if (r.needsProbe) {
-    const adapters = loadAdapters().filter((a) => typeof a.probe === 'function');
-    console.log(`\n可用于探测的适配器：${adapters.map((a) => a.id).join(', ') || '（无）'}`);
+    const adapters = adaptersOrEmpty();
+    console.log(`\n可用适配器：${[...adapters.keys()].join(', ') || '（无）'}`);
   }
   return 0;
 }
+
+/* ------------------------------ doctor ------------------------------ */
 
 function cmdDoctor() {
   let failures = 0;
 
   console.log('== 登记表 ==');
-  let reg;
+  let reg = null;
   try {
     reg = loadRegistry();
-    console.log(`✅ vendors.json / hosts.json / deployments 校验通过`);
-    console.log(`   厂商 ${reg.listVendors().length} 个，主机登记 ${reg.hosts.length} 条，部署配置 ${reg.deployments.length} 个`);
+    console.log('✅ vendors.json / hosts.json / deployments 校验通过');
+    console.log(
+      `   厂商 ${reg.listVendors().length} 个，主机登记 ${reg.hosts.length} 条，部署配置 ${reg.deployments.length} 个`
+    );
   } catch (e) {
     console.error(`❌ ${e.message}`);
     failures++;
   }
 
   console.log('\n== 适配器 ==');
-  const adapters = loadAdapters();
-  if (!adapters.length) console.log('（未发现适配器）');
-  for (const a of adapters) {
+  const adapters = adaptersOrEmpty();
+  if (!adapters.size) console.log('（未发现适配器）');
+  for (const a of adapters.values()) {
     try {
       validateAdapter(a);
       const c = a.capabilities;
@@ -100,10 +127,9 @@ function cmdDoctor() {
   }
 
   if (reg) {
-    console.log('\n== 登记表引用的厂商是否已实现 ==');
-    const ids = new Set(adapters.map((a) => a.id));
+    console.log('\n== 登记表厂商 vs 已实现适配器 ==');
     for (const v of reg.listVendors()) {
-      const implemented = ids.has(v.id);
+      const implemented = adapters.has(v.id);
       console.log(`${implemented ? '✅' : '⚠️ '} ${v.id.padEnd(18)} ${v.status || '-'} / ${v.outputQuality || '-'}`);
     }
   }
@@ -112,26 +138,162 @@ function cmdDoctor() {
   return failures ? 1 : 0;
 }
 
+/* ------------------------------ download ------------------------------ */
+
+async function cmdDownload(positional, flags) {
+  const url = positional[0];
+  if (!url) {
+    console.error('用法：pacs-export download <分享链接> --out <目录> [--series 2,3] [--format dicom|raw]');
+    return 2;
+  }
+
+  const outDir = path.resolve(flags.out || 'out');
+  const verbose = !!flags.verbose;
+  const log = (msg, level) => {
+    if (level === 'warn' || verbose) console.error(`${level === 'warn' ? '⚠️ ' : ''}${msg}`);
+  };
+
+  const reg = loadRegistry(flags);
+  const resolution = reg.resolve(url);
+  const adapters = loadAdapters(ROOT);
+  if (!adapters.size) {
+    console.error('❌ 没有可用的适配器');
+    return 3;
+  }
+
+  let vendorId = flags.vendor || resolution.vendor;
+  const needsBrowserAdapter = (a) => a && a.capabilities.auth !== 'dimse-ae';
+
+  let browser = null;
+  let openCtx = { url };
+
+  try {
+    // 需要浏览器、或还不确定该用谁 → 先把页面打开（探测也要页面）
+    const tentative = vendorId ? adapters.get(vendorId) : null;
+    const wantBrowser = !tentative || needsBrowserAdapter(tentative);
+
+    if (wantBrowser) {
+      if (vendorId && !tentative) {
+        console.error(`❌ 未找到适配器：${vendorId}`);
+        return 2;
+      }
+      console.error(`打开浏览器${flags.headed === true || flags.headed === 'true' ? '（有头）' : ''}…`);
+      browser = await openBrowserSession({
+        url,
+        headless: !(flags.headed === true || flags.headed === 'true'),
+        executablePath: flags.chrome,
+      });
+      openCtx = browser;
+    }
+
+    if (!vendorId) {
+      console.error('未登记的地址，正在探测可用适配器…');
+      const p = await probe(adapters, { url, page: browser ? browser.page : undefined });
+      for (const r of p.ranked) {
+        if (r.score > 0) console.error(`  ${r.vendor}: ${r.score.toFixed(2)} ${r.evidence.join('；')}`);
+      }
+      if (!p.vendor) {
+        console.error('\n❌ 没有适配器能接管这个地址。');
+        console.error('   可以把平台指纹贴到 issue（pacs-export doctor --report 尚未实现），或用 --vendor 指定。');
+        return 3;
+      }
+      vendorId = p.vendor;
+      console.error(`选定适配器：${vendorId}`);
+    }
+
+    const adapter = adapters.get(vendorId);
+    if (!adapter) {
+      console.error(`❌ 未找到适配器：${vendorId}`);
+      return 2;
+    }
+
+    console.error(`\n开始下载 → ${outDir}`);
+    const report = await run({
+      adapter,
+      openCtx,
+      outDir,
+      options: {
+        seriesNumbers: flags.series,
+        format: flags.format || 'dicom',
+        keepPhi: flags['keep-phi'] === true || flags.keepPhi === true,
+        query: {},
+      },
+      hooks: { log },
+    });
+
+    printReport(report);
+    return report.ok ? 0 : 1;
+  } finally {
+    if (browser && typeof browser.close === 'function') browser.close();
+  }
+}
+
+function printReport(report) {
+  console.log('\n== 结果 ==');
+  console.log(`适配器  ${report.vendor}`);
+  console.log(`输出    ${report.outDir}`);
+  console.log(`耗时    ${(report.durationMs / 1000).toFixed(1)}s`);
+  console.log('');
+  console.log('序列  描述                 帧数  新增  跳过');
+  for (const s of report.series) {
+    const num = String(s.seriesNumber || '?').padEnd(5);
+    const desc = (s.description || '').slice(0, 20).padEnd(21);
+    console.log(`${num} ${desc} ${String(s.frames || 0).padStart(4)} ${String(s.written || 0).padStart(5)} ${String(s.skipped || 0).padStart(5)}`);
+  }
+  const t = report.totals;
+  console.log('');
+  console.log(`合计：${t.series} 个序列，${t.acquired} 帧，新增 ${t.written}，跳过 ${t.skipped}，失败 ${t.failed}`);
+  if (report.warnings.length) {
+    console.log(`\n⚠️ ${report.warnings.length} 条警告：`);
+    for (const w of report.warnings.slice(0, 10)) console.log(`   - ${w}`);
+    if (report.warnings.length > 10) console.log(`   …还有 ${report.warnings.length - 10} 条`);
+  }
+  if (report.problems.length) {
+    console.log(`\n❌ ${report.problems.length} 个问题：`);
+    for (const p of report.problems.slice(0, 10)) console.log(`   - ${p}`);
+  }
+}
+
+/* ------------------------------ 入口 ------------------------------ */
+
 function usage() {
-  console.log(`pacs-export — 通用医院影像导出框架
+  console.log(`dicom-pacs-export — 通用医院影像导出框架
 
 用法：
-  pacs-export resolve <分享链接或主机名>   三层解析该平台该用哪个适配器
+  pacs-export resolve <分享链接或主机名>   解析该平台该用哪个适配器
+  pacs-export download <分享链接>          下载到本地
   pacs-export doctor                      校验登记表与适配器契约
-  pacs-export --help
+
+download 选项：
+  --out <目录>        输出目录（默认 ./out）
+  --series <2,3>      只下这些序列号
+  --format <dicom>    dicom（默认，JPEG 会封装成 DICOM）| raw（保留原始图片）
+  --keep-phi          把患者信息写入封装后的 DICOM（默认不写）
+  --vendor <id>       指定适配器，跳过自动探测
+  --headed            显示浏览器窗口（需要人工登录时用）
+  --chrome <路径>     指定 Chromium/Chrome 可执行文件
+  --no-registry       离线模式：只用本地 deployments，不读公共登记表
+  --verbose           打印逐帧进度
+
+环境变量：
+  PACS_EXPORT_CHROME  浏览器路径
 
 错误码：${Object.keys(CODES).join(' / ')}`);
 }
 
-function main(argv) {
+async function main(argv) {
   const [cmd, ...rest] = argv;
+  const { flags, positional } = parseArgs(rest);
+
   try {
-    if (!cmd || cmd === '--help' || cmd === '-h') {
+    if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
       usage();
       return 0;
     }
-    if (cmd === 'resolve') return cmdResolve(rest);
+    if (cmd === 'resolve') return await cmdResolve(positional);
     if (cmd === 'doctor') return cmdDoctor();
+    if (cmd === 'download') return await cmdDownload(positional, flags);
+
     console.error(`未知命令：${cmd}\n`);
     usage();
     return 2;
@@ -139,10 +301,12 @@ function main(argv) {
     if (e instanceof AdapterError) {
       console.error(`❌ ${e.toUserLine()}`);
       if (e.detail && Object.keys(e.detail).length) console.error(JSON.stringify(e.detail, null, 2));
-      return 1;
+      return e.fatal ? 3 : 1;
     }
-    throw e;
+    console.error(`❌ ${e && e.message ? e.message : e}`);
+    if (process.env.PACS_EXPORT_DEBUG && e && e.stack) console.error(e.stack);
+    return 1;
   }
 }
 
-process.exit(main(process.argv.slice(2)));
+main(process.argv.slice(2)).then((code) => process.exit(code));

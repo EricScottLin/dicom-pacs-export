@@ -183,6 +183,9 @@ async acquire(session, task)
 
 `acquire` 只需保证"能拿到"，**不需要保证顺序、不需要去重、不需要重试**——这三件事 core 负责。
 
+**返回 `null` 表示该序列已经没有更多帧**，core 据此结束这个序列的采集。
+这一点对 `ui-driven` 类尤其重要：看不到总数时，只能靠适配器主动表示耗尽。
+
 对 `ui-driven` 类，core 会把 `ctx.capture` 交给适配器：适配器负责"触发加载"（点序列、滚轮、调页面内部函数），然后 `await ctx.capture.wait(pattern)` 拿到响应。**触发方式允许 platform-specific，截获与超时处理由 core 统一**。
 
 ### 4.5 decode

@@ -70,13 +70,18 @@ class Registry {
    * 从项目根目录加载。
    * @param {string} rootDir
    */
-  static load(rootDir = process.cwd()) {
+  /**
+   * @param {string} [rootDir]
+   * @param {{includeRegistry?: boolean}} [opts] includeRegistry=false 时只用本地部署配置（离线模式）
+   */
+  static load(rootDir = process.cwd(), opts = {}) {
+    const { includeRegistry = true } = opts;
     const vendorsFile = path.join(rootDir, 'registry', 'vendors.json');
     const hostsFile = path.join(rootDir, 'registry', 'hosts.json');
     const depDir = path.join(rootDir, 'deployments');
 
     const vendorsRaw = readJson(vendorsFile, '厂商目录');
-    const hostsRaw = readJson(hostsFile, '主机登记表');
+    const hostsRaw = includeRegistry ? readJson(hostsFile, '主机登记表') : { entries: [] };
 
     const vendors = {};
     for (const v of vendorsRaw.vendors || []) {

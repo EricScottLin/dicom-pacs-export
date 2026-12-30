@@ -57,6 +57,24 @@ CLI 命令名仍是 `pacs-export`（包名是 `dicom-pacs-export`）。目标不
 - 不绕过医院认证、不遍历他人影像、不做高频批量抓取
 - 不内置任何医院专属密钥或 cookie
 
+## 用法
+
+```bash
+# 看这个平台该用哪个适配器
+pacs-export resolve "<分享链接>"
+
+# 下载（JPEG 会自动封装成 Part 10 DICOM）
+pacs-export download "<分享链接>" --out ./out
+
+# 只下某些序列；保留患者信息写入 DICOM（默认不写）
+pacs-export download "<分享链接>" --out ./out --series 2,3 --keep-phi
+
+# 校验环境与适配器
+pacs-export doctor
+```
+
+中断直接重跑即可：已写入的文件会跳过（`.progress.json` 记录）。
+
 ## 规划中的仓库结构
 
 ```
