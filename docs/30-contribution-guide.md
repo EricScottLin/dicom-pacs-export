@@ -209,6 +209,7 @@ fixtures/<adapter-id>/
 - [ ] 无 `setTimeout` 轮询
 - [ ] 有 L1 或 L2 fixture，且 `test` 在断网下通过
 - [ ] 导出报告含 `quality` 字段（是原始 DICOM 还是渲染 JPEG）
+- [ ] `npm run license-check` 通过；若移植了外部代码，文件头写明来源与许可证
 - [ ] 文档更新：`docs/20-capability-matrix.md` 主表加一行
 - [ ] 不含真实影像/患者信息/分享链接
 - [ ] 提交信息说明"哪家平台、什么组合、实测到什么程度"

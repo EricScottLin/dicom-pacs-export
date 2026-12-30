@@ -18,7 +18,8 @@
     "doctor": "node bin/pacs-export.js doctor",
     "resolve": "node bin/pacs-export.js resolve",
     "lint:privacy": "node scripts/privacy-lint.js",
-    "check": "npm run lint:privacy && npm test"
+    "check": "npm run lint:privacy && npm run license-check && npm test",
+    "license-check": "node scripts/license-check.js"
   },
   "keywords": [
     "dicom",
