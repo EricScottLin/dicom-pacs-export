@@ -209,9 +209,13 @@ function scriptFetchOne(filePath) {
     const jpegBody = Object.assign({}, T.templates.getJpeg, { filePath: (function () {
       var iPath = T.templates.getInfo && T.templates.getInfo.filePath;
       var jPath = T.templates.getJpeg && T.templates.getJpeg.filePath;
-      if (!iPath || !jPath || jPath.slice(-iPath.length) !== iPath) return fp;
-      var prefix = jPath.slice(0, jPath.length - iPath.length);
-      if (!prefix || fp.indexOf(prefix) === 0) return fp;
+      if (!iPath || !jPath) return fp;
+      var marker = String(iPath).split('/').slice(0, 2).join('/');
+      if (!marker) return fp;
+      var idx = String(jPath).indexOf(marker);
+      if (idx <= 0) return fp;
+      var prefix = String(jPath).slice(0, idx);
+      if (fp.indexOf(prefix) === 0) return fp;
       return prefix + fp;
     })() });
     if (rows && columns) { jpegBody.rows = rows; jpegBody.columns = columns; }
@@ -241,12 +245,20 @@ function scriptFetchBatch(filePaths) {
     }
     const paths = ${JSON.stringify(filePaths)};
 
+    // 推导 getJpeg 需要的路径前缀。
+    // 注意：不能假设两个模板来自同一张图——查看器的请求顺序不保证。
+    // 做法是在 getJpeg 路径里定位 getInfo 路径的头部标记（如前两段 image/CT），
+    // 其位置之前的部分就是需要的机器路径前缀。
     const jpegPath = (fp) => {
       const iPath = T.templates.getInfo && T.templates.getInfo.filePath;
       const jPath = T.templates.getJpeg && T.templates.getJpeg.filePath;
-      if (!iPath || !jPath || jPath.slice(-iPath.length) !== iPath) return fp;
-      const prefix = jPath.slice(0, jPath.length - iPath.length);
-      if (!prefix || fp.indexOf(prefix) === 0) return fp;
+      if (!iPath || !jPath) return fp;
+      const marker = String(iPath).split('/').slice(0, 2).join('/');
+      if (!marker) return fp;
+      const idx = String(jPath).indexOf(marker);
+      if (idx <= 0) return fp;
+      const prefix = String(jPath).slice(0, idx);
+      if (fp.indexOf(prefix) === 0) return fp;
       return prefix + fp;
     };
 
@@ -470,25 +482,39 @@ module.exports = {
 
     const batchSize = batchSizeOf();
     const cache = (session.meta.batchCache = session.meta.batchCache || new Map());
+    // 缓存必须按序列隔离：不同序列的 index 会重复，混用会把 A 序列的影像写到 B 序列里。
+    const key = (i) => `${task.seriesUid}:${i}`;
 
-    if (!cache.has(idx)) {
+    if (!cache.has(key(idx))) {
       const start = idx - (idx % batchSize);
       const slice = images.slice(start, start + batchSize);
-      const results = await session.page.evaluate(scriptFetchBatch(slice.map((x) => x.filePath)));
+      let results;
+      try {
+        results = await session.page.evaluate(scriptFetchBatch(slice.map((x) => x.filePath)), {
+          timeoutMs: 90000,
+        });
+      } catch (e) {
+        // CDP 求值超时是常态（查看器自身也在并发拉图，连接池会被占满），
+        // 必须转成可重试错误，否则一条序列会因为一次超时直接中断。
+        throw new AdapterError('CAPTURE_TIMEOUT', `批量取图超时：${e.message}`, {
+          batchStart: start,
+          batchSize: slice.length,
+        });
+      }
       if (!results || !Array.isArray(results)) {
         throw new AdapterError('CAPTURE_EMPTY', '批量取图返回格式异常');
       }
       const failed = [];
       results.forEach((r, k) => {
-        if (r && r.ok) cache.set(start + k, r);
+        if (r && r.ok) cache.set(key(start + k), r);
         else failed.push(`#${k}: ${(r && r.reason) || 'unknown'}`);
       });
-      if (failed.length && !cache.has(idx)) {
+      if (failed.length && !cache.has(key(idx))) {
         throw new AdapterError('CAPTURE_EMPTY', `批量取图失败（${failed.slice(0, 3).join('; ')}）`);
       }
     }
 
-    const r = cache.get(idx);
+    const r = cache.get(key(idx));
     if (!r) {
       throw new AdapterError('CAPTURE_EMPTY', `取图失败（第 ${idx + 1} 帧）`);
     }
@@ -498,8 +524,10 @@ module.exports = {
       index: idx,
       bytes: Buffer.from(r.b64, 'base64'),
       mime: r.contentType || 'image/jpeg',
+      // 序列号以 discover 的分组结果为准：实测 getInfo 返回的 seriesNumber
+      // 会把多个序列都报成同一个值，不可信。
       meta: toCanonicalMeta(r.meta, {
-        seriesNumber: meta0(r.meta, 'seriesNumber') || task.seriesNumber,
+        seriesNumber: task.seriesNumber || meta0(r.meta, 'seriesNumber'),
       }),
     };
   },
@@ -532,8 +560,8 @@ function seriesNumberOf(im) {
 
 /** 批量大小：默认 4，可用环境变量覆盖（越大越快，越容易被风控） */
 function batchSizeOf() {
-  const n = Number(process.env.PACS_EXPORT_BATCH || 4);
-  return Number.isFinite(n) && n >= 1 && n <= 16 ? Math.floor(n) : 4;
+  const n = Number(process.env.PACS_EXPORT_BATCH || 3);
+  return Number.isFinite(n) && n >= 1 && n <= 16 ? Math.floor(n) : 3;
 }
 
 function meta0(raw, key) {

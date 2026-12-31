@@ -64,3 +64,49 @@ test('TAP_SCRIPT 不含任何硬编码密钥', () => {
   assert.ok(!/BEGIN (RSA )?(PUBLIC|PRIVATE) KEY/.test(efilm.TAP_SCRIPT));
   assert.ok(!/[A-Za-z0-9+/]{60,}={0,2}/.test(efilm.TAP_SCRIPT));
 });
+
+/* -------------------- 批量缓存必须按序列隔离（回归） -------------------- */
+
+test('批量缓存按序列隔离：不同序列的同一 index 不能互相串数据', async () => {
+  let call = 0;
+  const session = {
+    meta: {},
+    page: {
+      // 不关心脚本内容，每次调用返回一条不同的“影像”
+      evaluate: async () => {
+        call++;
+        const payload = Buffer.from(`frame-from-call-${call}`);
+        return [{ ok: true, meta: { sopInstanceUid: `x.${call}` }, b64: payload.toString('base64'), contentType: 'image/jpeg' }];
+      },
+    },
+  };
+  const imagesA = [{ filePath: 'a/1' }, { filePath: 'a/2' }, { filePath: 'a/3' }];
+  const imagesB = [{ filePath: 'b/1' }, { filePath: 'b/2' }, { filePath: 'b/3' }];
+
+  const fa = await efilm.acquire(session, { seriesUid: 'se:1', index: 0, seriesNumber: '1', adapterRef: { images: imagesA } });
+  const fb = await efilm.acquire(session, { seriesUid: 'se:2', index: 0, seriesNumber: '2', adapterRef: { images: imagesB } });
+
+  assert.ok(fa && fb, '两次取图都应成功');
+  assert.notDeepStrictEqual(fa.bytes, fb.bytes, '不同序列的第 0 帧不应是同一份数据（缓存串了）');
+  assert.strictEqual(fa.meta.seriesNumber, '1');
+  assert.strictEqual(fb.meta.seriesNumber, '2');
+  assert.ok(call >= 2, '不同序列应各触发一次批量请求');
+});
+
+test('批量缓存命中：同序列重复取同一 index 不重复请求', async () => {
+  let call = 0;
+  const session = {
+    meta: {},
+    page: {
+      evaluate: async () => {
+        call++;
+        const payload = Buffer.from(`frame-${call}`);
+        return [{ ok: true, meta: {}, b64: payload.toString('base64'), contentType: 'image/jpeg' }];
+      },
+    },
+  };
+  const images = [{ filePath: 'a/1' }];
+  await efilm.acquire(session, { seriesUid: 'se:9', index: 0, seriesNumber: '9', adapterRef: { images } });
+  await efilm.acquire(session, { seriesUid: 'se:9', index: 0, seriesNumber: '9', adapterRef: { images } });
+  assert.strictEqual(call, 1, '同一序列同一帧应走缓存');
+});
