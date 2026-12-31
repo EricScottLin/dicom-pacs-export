@@ -227,6 +227,88 @@ function scriptFetchOne(filePath) {
   })()`;
 }
 
+/**
+ * 批量取图：页面内用 Promise.all 并发，减少 CDP 往返与串行等待。
+ *
+ * @param {string[]} filePaths
+ * @param {{keepPhi?: boolean}} [opts]
+ */
+function scriptFetchBatch(filePaths) {
+  return `(async () => {
+    const T = window.__PACS_TAP || {};
+    if (!T.urls.getInfo || !T.urls.getJpeg || !T.templates.getInfo || !T.templates.getJpeg) {
+      return { ok: false, reason: 'no-templates' };
+    }
+    const paths = ${JSON.stringify(filePaths)};
+
+    const jpegPath = (fp) => {
+      const iPath = T.templates.getInfo && T.templates.getInfo.filePath;
+      const jPath = T.templates.getJpeg && T.templates.getJpeg.filePath;
+      if (!iPath || !jPath || jPath.slice(-iPath.length) !== iPath) return fp;
+      const prefix = jPath.slice(0, jPath.length - iPath.length);
+      if (!prefix || fp.indexOf(prefix) === 0) return fp;
+      return prefix + fp;
+    };
+
+    const post = async (url, body) => {
+      const env = encryptAjaxParam(body);
+      return fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json;charset=UTF-8' },
+        body: JSON.stringify(env),
+      });
+    };
+
+    const decryptJson = (j) => {
+      const aes = getAes(j.encrypt.aesKey, privateRSA);
+      return CryptoJS.AES.decrypt(
+        CryptoJS.enc.Base64.stringify(CryptoJS.enc.Hex.parse(j.encrypt.encryptData)),
+        CryptoJS.enc.Utf8.parse(aes),
+        { iv: CryptoJS.enc.Utf8.parse(iv), mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7 }
+      ).toString(CryptoJS.enc.Utf8);
+    };
+
+    const b64 = (u8) => {
+      let s = '';
+      const CH = 0x8000;
+      for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH));
+      return btoa(s);
+    };
+
+    const one = async (fp) => {
+      try {
+        const infoRes = await post(T.urls.getInfo, Object.assign({}, T.templates.getInfo, { filePath: fp }));
+        const infoJson = await infoRes.json();
+        if (!infoJson || !infoJson.encrypt) return { ok: false, reason: 'info-no-encrypt' };
+        let meta;
+        try { meta = JSON.parse(decryptJson(infoJson)); } catch (e) { return { ok: false, reason: 'info-decode' }; }
+
+        const rows = Number(meta.rows) || null;
+        const columns = Number(meta.columns) || null;
+        const withSize = (b) => { if (rows && columns) { b.rows = rows; b.columns = columns; } return b; };
+
+        // 路径前缀是从截获模板推导出来的，个别情况下推导值不一定适用于每条记录
+        // （实测偶发 HTTP 200 但响应体为空）。因此失败时回退到原始路径再试一次。
+        const candidates = [jpegPath(fp), fp].filter((v, i, arr) => arr.indexOf(v) === i);
+        let buf = null;
+        let ct = '';
+        for (const path of candidates) {
+          const jpegRes = await post(T.urls.getJpeg, withSize(Object.assign({}, T.templates.getJpeg, { filePath: path })));
+          ct = jpegRes.headers.get('content-type') || '';
+          buf = new Uint8Array(await jpegRes.arrayBuffer());
+          if (buf.length) break;
+        }
+        if (!buf || !buf.length) return { ok: false, reason: 'empty-body' };
+        return { ok: true, meta, b64: b64(buf), contentType: ct, requestedRows: rows, requestedColumns: columns };
+      } catch (e) {
+        return { ok: false, reason: String(e && e.message ? e.message : e) };
+      }
+    };
+
+    return await Promise.all(paths.map(one));
+  })()`;
+}
+
 /* ------------------------------------------------------------------ */
 
 /** 平台层信息 → 框架统一的 CanonicalMeta */
@@ -289,7 +371,7 @@ module.exports = {
   TAP_SCRIPT,
   toCanonicalMeta,
   seriesNumberOf,
-  scripts: { scriptReady, scriptFetchStudy, scriptFetchOne },
+  scripts: { scriptReady, scriptFetchStudy, scriptFetchOne, scriptFetchBatch },
 
   async probe(ctx) {
     const url = String((ctx && ctx.url) || '');
@@ -337,11 +419,11 @@ module.exports = {
       if (sig && sig.expired && sig.expired.length) {
         throw new AdapterError('SESSION_EXPIRED', `页面提示「${sig.expired[0]}」`);
       }
-      if (sig && sig.hasCrypto && sig.hasKeys && sig.studyTemplate) break;
+      if (sig && sig.hasCrypto && sig.hasKeys && sig.studyTemplate && sig.infoTemplate) break;
       if (Date.now() > deadline) {
         throw new AdapterError(
           'SESSION_EXPIRED',
-          '等待查看器就绪超时：没有截获到 getStudy 请求模板，分享链接可能已失效'
+          '等待查看器就绪超时：没有截获到接口请求模板（getStudy/getInfo），分享链接可能已失效'
         );
       }
       if (ui && typeof ui.sleep === 'function') await ui.sleep(500);
@@ -386,22 +468,39 @@ module.exports = {
     const idx = typeof task.index === 'number' ? task.index : 0;
     if (idx < 0 || idx >= images.length) return null; // 序列耗尽
 
-    const img = images[idx];
-    const r = await session.page.evaluate(scriptFetchOne(img.filePath));
-    if (!r || !r.ok) {
-      throw new AdapterError('CAPTURE_EMPTY', `取图失败：${(r && r.reason) || 'unknown'}`);
+    const batchSize = batchSizeOf();
+    const cache = (session.meta.batchCache = session.meta.batchCache || new Map());
+
+    if (!cache.has(idx)) {
+      const start = idx - (idx % batchSize);
+      const slice = images.slice(start, start + batchSize);
+      const results = await session.page.evaluate(scriptFetchBatch(slice.map((x) => x.filePath)));
+      if (!results || !Array.isArray(results)) {
+        throw new AdapterError('CAPTURE_EMPTY', '批量取图返回格式异常');
+      }
+      const failed = [];
+      results.forEach((r, k) => {
+        if (r && r.ok) cache.set(start + k, r);
+        else failed.push(`#${k}: ${(r && r.reason) || 'unknown'}`);
+      });
+      if (failed.length && !cache.has(idx)) {
+        throw new AdapterError('CAPTURE_EMPTY', `批量取图失败（${failed.slice(0, 3).join('; ')}）`);
+      }
     }
 
-    const meta = toCanonicalMeta(r.meta, {
-      seriesNumber: meta0(r.meta, 'seriesNumber') || task.seriesNumber,
-    });
+    const r = cache.get(idx);
+    if (!r) {
+      throw new AdapterError('CAPTURE_EMPTY', `取图失败（第 ${idx + 1} 帧）`);
+    }
 
     return {
       seriesUid: task.seriesUid,
       index: idx,
       bytes: Buffer.from(r.b64, 'base64'),
       mime: r.contentType || 'image/jpeg',
-      meta,
+      meta: toCanonicalMeta(r.meta, {
+        seriesNumber: meta0(r.meta, 'seriesNumber') || task.seriesNumber,
+      }),
     };
   },
 
@@ -429,6 +528,12 @@ function seriesNumberOf(im) {
     return Number.isFinite(n) ? String(n) : String(sn).trim();
   }
   return '0';
+}
+
+/** 批量大小：默认 4，可用环境变量覆盖（越大越快，越容易被风控） */
+function batchSizeOf() {
+  const n = Number(process.env.PACS_EXPORT_BATCH || 4);
+  return Number.isFinite(n) && n >= 1 && n <= 16 ? Math.floor(n) : 4;
 }
 
 function meta0(raw, key) {

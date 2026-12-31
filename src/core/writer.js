@@ -75,9 +75,10 @@ function materialize(frame, options = {}) {
   const { format = 'dicom', keepPhi = false } = options;
   const mime = String(frame.mime || '').toLowerCase();
   const warnings = [];
+  const flags = {};
 
   if (mime.includes('dicom')) {
-    return { bytes: frame.bytes, ext: 'dcm', warnings };
+    return { bytes: frame.bytes, ext: 'dcm', warnings, flags };
   }
 
   const isJpeg = mime.includes('jpeg') || mime.includes('jpg');
@@ -85,7 +86,7 @@ function materialize(frame, options = {}) {
 
   if (!isJpeg && !isPng) {
     if (mime.includes('pdf')) {
-      return { bytes: frame.bytes, ext: 'pdf', warnings: ['该帧是 PDF，未做任何转换'] };
+      return { bytes: frame.bytes, ext: 'pdf', warnings: ['该帧是 PDF，未做任何转换'], flags };
     }
     throw new AdapterError('UNSUPPORTED', `不认识的内容类型：${frame.mime || '(空)'}`);
   }
@@ -93,18 +94,18 @@ function materialize(frame, options = {}) {
   const ext = isPng ? 'png' : 'jpg';
 
   if (format === 'raw') {
-    return { bytes: frame.bytes, ext, warnings };
+    return { bytes: frame.bytes, ext, warnings, flags };
   }
 
   if (!frame.meta || !Object.keys(frame.meta).length) {
     warnings.push('缺少元数据，只能保存为原始图片而无法封装成 DICOM');
-    return { bytes: frame.bytes, ext, warnings };
+    return { bytes: frame.bytes, ext, warnings, flags };
   }
 
   // buildSecondaryCapture 目前只支持 JPEG
   if (isPng) {
     warnings.push('PNG 暂不支持封装成 DICOM，已保存为原始图片');
-    return { bytes: frame.bytes, ext, warnings };
+    return { bytes: frame.bytes, ext, warnings, flags };
   }
 
   const built = buildSecondaryCapture({
@@ -113,7 +114,8 @@ function materialize(frame, options = {}) {
     options: { keepPhi },
   });
   for (const w of built.warnings) warnings.push(w);
-  return { bytes: built.buffer, ext: 'dcm', warnings };
+  if (built.flags) Object.assign(flags, built.flags);
+  return { bytes: built.buffer, ext: 'dcm', warnings, flags };
 }
 
 /** 原子写入：先写临时文件再改名，避免中断留下半个文件 */

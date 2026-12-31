@@ -195,7 +195,9 @@ function buildSecondaryCapture({ jpeg, meta = {}, dir = '', options = {} }) {
   add(0x0008, 0x0020, 'DA', meta.studyDate);
   add(0x0008, 0x0030, 'TM', meta.studyTime);
   add(0x0008, 0x0060, 'CS', meta.modality || 'OT');
-  add(0x0008, 0x0070, 'LO', meta.manufacturer);
+  // 产物是我们生成的 Secondary Capture，Manufacturer 应指创建者而不是源设备；
+  // 源设备厂商写进私有标签保留可追溯性。
+  add(0x0008, 0x0070, 'LO', 'dicom-pacs-export');
   add(0x0008, 0x103E, 'LO', meta.seriesDescription);
   add(0x0020, 0x000D, 'UI', studyUid);
   add(0x0020, 0x000E, 'UI', seriesUid);
@@ -213,6 +215,7 @@ function buildSecondaryCapture({ jpeg, meta = {}, dir = '', options = {} }) {
   add(0x0028, 0x0004, 'CS', color ? 'YBR_FULL_422' : 'MONOCHROME2');
   if (color) add(0x0028, 0x0006, 'US', 0);
   add(0x0028, 0x0010, 'US', info.height);
+  add(0x0028, 0x0008, 'IS', '1'); // NumberOfFrames
   add(0x0028, 0x0011, 'US', info.width);
   add(0x0028, 0x0030, 'DS', Array.isArray(meta.pixelSpacing) ? ds(meta.pixelSpacing) : meta.pixelSpacing);
   add(0x0028, 0x0100, 'US', 8);
@@ -231,6 +234,7 @@ function buildSecondaryCapture({ jpeg, meta = {}, dir = '', options = {} }) {
   add(0x0099, 0x1002, 'DS', meta.windowCenter !== undefined ? String(meta.windowCenter) : '');
   add(0x0099, 0x1003, 'DS', meta.windowWidth !== undefined ? String(meta.windowWidth) : '');
   add(0x0099, 0x1004, 'LO', 'rendered-jpeg');
+  add(0x0099, 0x1005, 'LO', meta.manufacturer);
 
   // 排序（DICOM 不强制，但按标签升序最稳）
   els.sort((a, b) => (a.g << 16 | a.e) - (b.g << 16 | b.e));
@@ -238,11 +242,16 @@ function buildSecondaryCapture({ jpeg, meta = {}, dir = '', options = {} }) {
   const datasetParts = els.map((x) => encodeElement(x.g, x.e, x.vr, x.value));
 
   // --- 封装像素数据（JPEG 必须用未定义长度 + Item 结构）---
+  // DICOM PS3.5：封装像素数据的 Item Length 必须是偶数。
+  // JPEG 码流长度为奇数时，在 EOI 之后补一个 0x00（解码器会忽略），不能改写码流本身。
+  const padded = jpeg.length % 2 !== 0;
+  const fragment = padded ? Buffer.concat([jpeg, Buffer.from([0x00])]) : jpeg;
+
   const pixelFragments = Buffer.concat([
     encodeUndefinedElement(0x7fe0, 0x0010, 'OB'),
     encodeItem(0xe000, 0), // Basic Offset Table（单帧留空即可）
-    encodeItem(0xe000, jpeg.length),
-    jpeg,
+    encodeItem(0xe000, fragment.length),
+    fragment,
   ]);
   const seqDelim = encodeItem(0xe0dd, 0);
   const pixelPart = Buffer.concat([pixelFragments, seqDelim]);
@@ -266,7 +275,14 @@ function buildSecondaryCapture({ jpeg, meta = {}, dir = '', options = {} }) {
   const dicm = Buffer.from('DICM', 'ascii');
   const buffer = Buffer.concat([preamble, dicm, groupLength, metaBody, dataset]);
 
-  return { buffer, warnings, sopInstanceUid, transferSyntax: TS_JPEG_BASELINE, info };
+  return {
+    buffer,
+    warnings,
+    flags: { paddedFragment: padded },
+    sopInstanceUid,
+    transferSyntax: TS_JPEG_BASELINE,
+    info,
+  };
 }
 
 /** 轻量校验：preamble + DICM + meta 组长度 + 关键标签存在性 */

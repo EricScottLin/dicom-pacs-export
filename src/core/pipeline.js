@@ -137,6 +137,7 @@ async function run({ adapter, openCtx, outDir, options = {}, hooks = {} }) {
 
       let written = 0;
       let skipped = 0;
+      let paddedFragments = 0;
       const writtenPaths = [];
 
       for (let i = 0; i < sorted.length; i++) {
@@ -158,6 +159,7 @@ async function run({ adapter, openCtx, outDir, options = {}, hooks = {} }) {
           continue;
         }
         for (const w of out.warnings) warnings.push(`${label}：${w}`);
+        if (out.flags && out.flags.paddedFragment) paddedFragments++;
 
         const relPath = path.join(relDir, frameFileName(i + 1, frame.meta, out.ext));
         try {
@@ -185,6 +187,11 @@ async function run({ adapter, openCtx, outDir, options = {}, hooks = {} }) {
         failed: acquireFailed,
         folder: relDir,
       });
+      if (paddedFragments) {
+        warnings.push(
+          `${label}：${paddedFragments} 帧的 JPEG 码流长度为奇数，已各补 1 字节填充以满足 DICOM 偶数长度要求`
+        );
+      }
       log(`${label} 完成：新增 ${written}，跳过 ${skipped}，共 ${sorted.length} 帧`);
     }
 

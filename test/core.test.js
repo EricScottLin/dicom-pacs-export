@@ -196,3 +196,35 @@ test('模板适配器的能力声明自洽', () => {
     validateAdapter(probeOnly);
   });
 });
+
+/* -------------------- 奇数长度 JPEG 的偶数补齐 -------------------- */
+
+test('奇数长度 JPEG：补齐到偶数并标记 flag，不产生逐帧警告', () => {
+  const jpeg = fs.readFileSync(path.join(FIX, 'sample-gray.jpg'));
+  const odd = Buffer.concat([jpeg, Buffer.from([0x00])]);
+  assert.strictEqual(odd.length % 2, 1, '构造失败：应为奇数长度');
+
+  const r = buildSecondaryCapture({
+    jpeg: odd,
+    meta: {
+      modality: 'CT',
+      studyDate: '20200101',
+      studyInstanceUid: '1.2.826.0.1.3680043.10.1337.1',
+      seriesInstanceUid: '1.2.826.0.1.3680043.10.1337.2',
+      sopInstanceUid: '1.2.826.0.1.3680043.10.1337.3',
+      imagePositionPatient: [0, 0, 0],
+      imageOrientationPatient: [1, 0, 0, 0, 1, 0],
+      pixelSpacing: [0.7, 0.7],
+    },
+  });
+  assert.strictEqual(r.flags.paddedFragment, true);
+  assert.ok(!r.warnings.some((w) => w.includes('填充')), '填充应通过 flag 上报，不能产生逐帧警告');
+  assert.strictEqual(verifyDicom(r.buffer).ok, true);
+});
+
+test('偶数长度 JPEG 不触发填充标记', () => {
+  const jpeg = fs.readFileSync(path.join(FIX, 'sample-gray.jpg'));
+  assert.strictEqual(jpeg.length % 2, 0);
+  const r = buildSecondaryCapture({ jpeg, meta: { modality: 'CT' } });
+  assert.strictEqual(r.flags.paddedFragment, false);
+});
